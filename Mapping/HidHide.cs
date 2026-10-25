@@ -49,7 +49,7 @@ public static class HidHide
         if (!await RunElevatedAsync(args.ToString(), instanceIds))
             return false;
         var hidden = HiddenDevices();
-        return instanceIds.All(id => hidden.Contains(id, StringComparer.OrdinalIgnoreCase));
+        return hidden is not null && instanceIds.All(id => hidden.Contains(id, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>Unhides the collections (optionally turning hiding off) and restarts them so Windows picks them up again.</summary>
@@ -63,12 +63,12 @@ public static class HidHide
         if (!await RunElevatedAsync(args.ToString(), instanceIds))
             return false;
         var hidden = HiddenDevices();
-        return !instanceIds.Any(id => hidden.Contains(id, StringComparer.OrdinalIgnoreCase));
+        return hidden is not null && !instanceIds.Any(id => hidden.Contains(id, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>Device instance ids currently on HidHide's hidden list.</summary>
-    public static List<string> HiddenDevices() =>
-        (RunCli("--dev-list") ?? "")
+    public static List<string>? HiddenDevices() =>
+        RunCli("--dev-list")?
             .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Where(line => line.StartsWith("--dev-hide"))
             .Select(line => line["--dev-hide".Length..].Trim().Trim('"'))
@@ -123,8 +123,7 @@ public static class HidHide
             if (process is null)
                 return null;
             string output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(5000);
-            return output;
+            return process.WaitForExit(5000) && process.ExitCode == 0 ? output : null;
         }
         catch (Exception)
         {

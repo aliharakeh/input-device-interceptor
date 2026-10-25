@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace InputDeviceInterceptor.Mapping;
 
-/// <summary>A touch collection this app has hidden from Windows and reads itself.</summary>
+/// <summary>A touch collection configured to be hidden while this app runs and its device is connected.</summary>
 public sealed record BlockedCollection(
     string DeviceKey,
     string DeviceName,

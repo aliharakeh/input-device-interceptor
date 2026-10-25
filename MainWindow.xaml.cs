@@ -8,6 +8,7 @@ using System.Windows.Interop;
 using System.Windows.Media.Animation;
 using InputDeviceInterceptor.Input;
 using InputDeviceInterceptor.Mapping;
+using InputDeviceInterceptor.Settings;
 using Windows.Devices.Enumeration;
 
 namespace InputDeviceInterceptor;
@@ -29,12 +30,60 @@ public partial class MainWindow : Window
     readonly ListCollectionView _rulesView;
     readonly TouchBlockState _touchBlock = TouchBlockStore.Load();
     readonly Dictionary<string, HiddenDeviceReader> _readers = new(StringComparer.OrdinalIgnoreCase);
+    readonly SemaphoreSlim _touchGate = new(1, 1);
+    readonly TouchBlockSession _touchSession;
+    readonly Dictionary<Guid, bool> _touchConnections = [];
+    bool _exitPending;
+    bool _sessionEnding;
     string? _touchMessage;
     InputEvent? _lastMappable;
+    readonly AppSettings _settings = AppSettings.Load();
+    System.Windows.Forms.NotifyIcon? _trayIcon;
+    bool _quitting;
+    bool _syncingSettings;
 
     public MainWindow()
     {
+        _touchSession = new(_touchBlock, HidHide.HideAsync, HidHide.UnhideAsync, HidHide.IsCloakOn);
         InitializeComponent();
+        InitializeSettings();
+        using (var stream = Application.GetResourceStream(new Uri("pack://application:,,,/InputDeviceInterceptor;component/Assets/App.ico")).Stream)
+        {
+            _trayIcon = new System.Windows.Forms.NotifyIcon
+            {
+                Icon = new System.Drawing.Icon(stream),
+                Text = "Input Device Interceptor",
+                Visible = true,
+                ContextMenuStrip = new System.Windows.Forms.ContextMenuStrip(),
+            };
+        }
+        _trayIcon.ContextMenuStrip.Items.Add("Open Input Device Interceptor", null, (_, _) => Dispatcher.Invoke(RestoreWindow));
+        _trayIcon.ContextMenuStrip.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        _trayIcon.ContextMenuStrip.Items.Add("Quit", null, (_, _) => Dispatcher.Invoke(Quit));
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreWindow);
+        Closing += (_, e) =>
+        {
+            if (_quitting)
+                return;
+            e.Cancel = true;
+            if (_settings.CloseToTray && !_exitPending)
+            {
+                Hide();
+            }
+            else
+                Quit();
+        };
+        Application.Current.SessionEnding += (_, _) =>
+        {
+            _sessionEnding = true;
+            _quitting = true;
+            // SessionEnding cannot await; keep the dispatcher alive while the driver operation completes.
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var restore = RestoreTouchOnExitAsync();
+            _ = restore.ContinueWith(_ => Dispatcher.BeginInvoke(() => frame.Continue = false));
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+            restore.GetAwaiter().GetResult();
+        };
 
         _view = CollectionViewSource.GetDefaultView(_events);
         _view.Filter = o => PassesFilter((InputEvent)o);
@@ -67,9 +116,19 @@ public partial class MainWindow : Window
         {
             _bluetooth.Add(item);
             UpdateInputSummary(item);
+            TouchConnectionChanged(item);
         };
-        _bluetoothWatcher.Removed += item => _bluetooth.Remove(item);
-        _bluetoothWatcher.Changed += UpdateInputSummary;
+        _bluetoothWatcher.Removed += item =>
+        {
+            _bluetooth.Remove(item);
+            item.IsConnected = false;
+            TouchConnectionChanged(item);
+        };
+        _bluetoothWatcher.Changed += item =>
+        {
+            UpdateInputSummary(item);
+            TouchConnectionChanged(item);
+        };
 
         SourceInitialized += (_, _) =>
         {
@@ -81,17 +140,111 @@ public partial class MainWindow : Window
                 Status.Text = "Could not subscribe to: " + string.Join(", ", failed);
             _bluetoothWatcher.Start();
             _keyBlocker.Install();
-            if (_touchBlock.ReadWhileBlocked)
-                foreach (var blocked in _touchBlock.Collections)
-                    StartReader(blocked);
         };
         Closed += (_, _) =>
         {
+            if (_trayIcon is not null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.ContextMenuStrip?.Dispose();
+                _trayIcon.Icon?.Dispose();
+                _trayIcon.Dispose();
+            }
             _bluetoothWatcher.Stop();
             _keyBlocker.Dispose();
             foreach (var reader in _readers.Values)
                 reader.Dispose();
         };
+        if (Environment.GetCommandLineArgs().Contains("--startup"))
+            Loaded += (_, _) => Hide();
+    }
+
+    void RestoreWindow()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    async void Quit()
+    {
+        if (_exitPending || _quitting)
+            return;
+        _exitPending = true;
+        try
+        {
+            if (!await RestoreTouchOnExitAsync())
+            {
+                RestoreWindow();
+                System.Windows.MessageBox.Show(this,
+                    "Touch could not be restored. The app is still running. Approve the administrator prompt when you try Quit again.",
+                    "Could not restore touch", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            _quitting = true;
+            Application.Current.Shutdown();
+        }
+        finally
+        {
+            _exitPending = false;
+            if (!_quitting)
+                UpdateTouchPanel();
+        }
+    }
+
+    void Quit_Click(object sender, RoutedEventArgs e) => Quit();
+
+    void InitializeSettings()
+    {
+        _syncingSettings = true;
+        try
+        {
+            CloseToTrayBox.IsChecked = _settings.CloseToTray;
+            StartWithWindowsBox.IsChecked = StartupRegistration.IsEnabled();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            SettingsStatus.Text = $"Could not read startup settings: {ex.Message}";
+        }
+        finally { _syncingSettings = false; }
+    }
+
+    void Startup_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings || !IsInitialized)
+            return;
+        try
+        {
+            StartupRegistration.SetEnabled(StartWithWindowsBox.IsChecked == true);
+            SettingsStatus.Text = "Startup preference saved.";
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException)
+        {
+            InitializeSettings();
+            SettingsStatus.Text = $"Could not update startup: {ex.Message}";
+        }
+    }
+
+    void CloseToTray_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings || !IsInitialized)
+            return;
+        bool previous = _settings.CloseToTray;
+        try
+        {
+            _settings.CloseToTray = CloseToTrayBox.IsChecked == true;
+            _settings.Save();
+            SettingsStatus.Text = "Close behavior saved.";
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            _settings.CloseToTray = previous;
+            _syncingSettings = true;
+            CloseToTrayBox.IsChecked = previous;
+            _syncingSettings = false;
+            SettingsStatus.Text = $"Could not save settings: {ex.Message}";
+        }
     }
 
     void OnInput(InputEvent e)
@@ -356,6 +509,89 @@ public partial class MainWindow : Window
 
     bool IsReadDirectly(DeviceInfo device) => _readers.ContainsKey(device.Path) && device.Handle == 0;
 
+    List<BlockedCollection> ConnectedTouchPreferences() => _touchBlock.Collections
+        .Where(entry => _bluetooth.Any(bt => bt.IsConnected && bt.ContainerId == entry.ContainerId)).ToList();
+
+    async void TouchConnectionChanged(BluetoothDeviceItem item)
+    {
+        if (_touchConnections.TryGetValue(item.ContainerId, out bool connected) && connected == item.IsConnected)
+            return;
+        _touchConnections[item.ContainerId] = item.IsConnected;
+        if (_exitPending || _quitting || _sessionEnding)
+            return;
+        await _touchGate.WaitAsync();
+        try
+        {
+            if (_exitPending || _quitting || _sessionEnding)
+                return;
+            var entries = ConnectedTouchPreferences();
+            var paths = entries.Select(e => e.InterfacePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in _readers.Keys.Where(path => !paths.Contains(path)).ToList())
+            {
+                _readers[path].Dispose();
+                _readers.Remove(path);
+                RemoveDevicesWithPath(path);
+            }
+            TouchBlockButton.IsEnabled = false;
+            ReadTouchBox.IsEnabled = false;
+            if (!await _touchSession.ApplyAsync(entries))
+            {
+                _touchMessage = "Saved touch blocking was not applied. Administrator approval was declined or HidHide failed. Reconnect the device to retry.";
+                Status.Text = _touchMessage;
+                return;
+            }
+            if (entries.Count > 0)
+            {
+                TouchBlockStore.Save(_touchBlock);
+                _touchMessage = null;
+            }
+            foreach (var entry in ConnectedTouchPreferences().Where(_touchSession.IsApplied))
+            {
+                RemoveDevicesWithPath(entry.InterfacePath);
+                if (_touchBlock.ReadWhileBlocked && !_readers.ContainsKey(entry.InterfacePath))
+                    StartReader(entry);
+            }
+        }
+        catch (Exception ex)
+        {
+            _touchMessage = $"Could not refresh touch blocking: {ex.Message}";
+            Status.Text = _touchMessage;
+        }
+        finally
+        {
+            _touchGate.Release();
+            UpdateTouchPanel();
+        }
+    }
+
+    async Task<bool> RestoreTouchOnExitAsync()
+    {
+        await _touchGate.WaitAsync();
+        bool restored = false;
+        try
+        {
+            foreach (var reader in _readers.Values)
+                reader.Dispose();
+            _readers.Clear();
+            restored = await _touchSession.RestoreAsync(ConnectedTouchPreferences());
+            if (restored && _touchBlock.Collections.Count > 0)
+                TouchBlockStore.Save(_touchBlock);
+            return restored;
+        }
+        catch (Exception ex)
+        {
+            Status.Text = $"Could not restore touch: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            if (!restored && !_sessionEnding && _touchBlock.ReadWhileBlocked)
+                foreach (var entry in ConnectedTouchPreferences().Where(_touchSession.IsApplied))
+                    StartReader(entry);
+            _touchGate.Release();
+        }
+    }
+
     List<DeviceInfo> VisibleTouchCollections(BluetoothDeviceItem bt) =>
         _devices.Where(d => d.ContainerId == bt.ContainerId && d.Kind.StartsWith("Touch Screen") && !IsReadDirectly(d)).ToList();
 
@@ -369,6 +605,8 @@ public partial class MainWindow : Window
             return;
 
         TouchTitle.Text = $"Touch input from {bt!.Name}";
+        TouchBlockButton.IsEnabled = !_exitPending && _touchGate.CurrentCount > 0 && (!HidHide.IsInstalled || bt.IsConnected);
+        ReadTouchBox.IsEnabled = !_exitPending && _touchGate.CurrentCount > 0;
         string status;
         if (!HidHide.IsInstalled)
         {
@@ -380,13 +618,15 @@ public partial class MainWindow : Window
             string reading = _touchBlock.ReadWhileBlocked
                 ? string.Join(" ", blocked.Select(c => _readers.GetValueOrDefault(c.InterfacePath)?.Status).OfType<string>().Distinct())
                 : "The app isn't reading touch, so touch mappings are paused.";
-            status = $"Blocked: Windows doesn't receive this device's touch. {reading}";
+            status = !bt.IsConnected ? "Touch blocking is saved. It will be applied when this device connects."
+                : blocked.All(_touchSession.IsApplied) ? $"Blocked while this app runs. Touch is restored on Quit. {reading}"
+                : "Touch blocking is saved but has not been applied in this session.";
             TouchBlockButton.Content = "Allow touch again";
         }
         else
         {
             status = "Windows acts on this device's touch: swipes scroll whatever is under the fake finger, on top of your mappings. " +
-                     "Blocking hides the touch channel with HidHide (asks for administrator approval once).";
+                     "Blocking hides the touch channel while this app runs. Applying and restoring it needs administrator approval.";
             TouchBlockButton.Content = "Block touch from Windows";
         }
         TouchStatus.Text = _touchMessage is null ? status : $"{_touchMessage}\n{status}";
@@ -397,11 +637,11 @@ public partial class MainWindow : Window
     void ReadTouch_Changed(object sender, RoutedEventArgs e)
     {
         // Also fires when UpdateTouchPanel syncs the box, and during InitializeComponent.
-        if (_touchBlock is null || ReadTouchBox.IsChecked == _touchBlock.ReadWhileBlocked)
+        if (_touchBlock is null || _exitPending || _touchGate.CurrentCount == 0 || ReadTouchBox.IsChecked == _touchBlock.ReadWhileBlocked)
             return;
         _touchBlock.ReadWhileBlocked = ReadTouchBox.IsChecked == true;
         TouchBlockStore.Save(_touchBlock);
-        foreach (var entry in _touchBlock.Collections)
+        foreach (var entry in ConnectedTouchPreferences().Where(_touchSession.IsApplied))
         {
             if (_touchBlock.ReadWhileBlocked)
             {
@@ -424,21 +664,27 @@ public partial class MainWindow : Window
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(HidHide.DownloadUrl) { UseShellExecute = true });
             return;
         }
-        if (SelectedBluetooth is not { } bt)
+        if (SelectedBluetooth is not { IsConnected: true } bt || _exitPending || _quitting)
             return;
 
-        string key = MappingEngine.DeviceKey(bt);
-        var blocked = _touchBlock.Collections.Where(c => c.DeviceKey == key).ToList();
-        TouchBlockButton.IsEnabled = false;
-        _touchMessage = "Waiting for administrator approval…";
-        UpdateTouchPanel();
+        await _touchGate.WaitAsync();
         try
         {
+            if (!bt.IsConnected || _exitPending || _quitting)
+                return;
+            string key = MappingEngine.DeviceKey(bt);
+            var blocked = _touchBlock.Collections.Where(c => c.DeviceKey == key).ToList();
+            _touchMessage = "Waiting for administrator approval…";
+            UpdateTouchPanel();
             _touchMessage = blocked.Count > 0 ? await AllowTouchAsync(blocked) : await BlockTouchAsync(bt, key);
+        }
+        catch (Exception ex)
+        {
+            _touchMessage = $"Could not change touch blocking: {ex.Message}";
         }
         finally
         {
-            TouchBlockButton.IsEnabled = true;
+            _touchGate.Release();
             UpdateTouchPanel();
         }
     }
@@ -452,17 +698,17 @@ public partial class MainWindow : Window
         if (entries.Count == 0)
             return "The device's touch channel isn't connected right now — wake the ring and try again.";
 
-        bool turnCloakOn = HidHide.IsCloakOn() != true;
-        if (!await HidHide.HideAsync(entries.Select(c => c.InstanceId).ToList(), turnCloakOn))
+        if (!bt.IsConnected)
+            return "The device disconnected. Reconnect it and try again.";
+        if (!await _touchSession.ApplyAsync(ConnectedTouchPreferences().Concat(entries).ToList()))
             return "Not blocked: administrator approval was declined, or HidHide didn't accept the change.";
 
         _touchBlock.Collections.AddRange(entries);
-        _touchBlock.CloakEnabledByApp |= turnCloakOn;
         TouchBlockStore.Save(_touchBlock);
         foreach (var entry in entries)
         {
             RemoveDevicesWithPath(entry.InterfacePath);
-            if (_touchBlock.ReadWhileBlocked)
+            if (bt.IsConnected && _touchBlock.ReadWhileBlocked)
                 StartReader(entry);
         }
         UpdateInputSummaries();
@@ -474,6 +720,8 @@ public partial class MainWindow : Window
         bool turnCloakOff = _touchBlock.CloakEnabledByApp && _touchBlock.Collections.Count == blocked.Count;
         if (!await HidHide.UnhideAsync(blocked.Select(c => c.InstanceId).ToList(), turnCloakOff))
             return "Still blocked: administrator approval was declined, or HidHide didn't accept the change.";
+
+        _touchSession.Forget(blocked);
 
         foreach (var entry in blocked)
         {
