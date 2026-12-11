@@ -1,0 +1,28 @@
+[package]
+name = "input-device-interceptor"
+description = "See what an input device sends, and change what it does."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "InputDeviceInterceptor"
+path = "src/main.rs"
+
+[dependencies]
+idi-core.workspace = true
+idi-platform.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+crossbeam-channel.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

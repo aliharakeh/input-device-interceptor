@@ -1,60 +1,52 @@
-# Original vector artwork: a key signal routed through a ring into an arrow.
+<#
+.SYNOPSIS
+  Generates rust/app/assets/App.ico (embedded in the exe and used by the tray): a graphite rounded square, a ring outline and a mint (#3EE6C1) pulse.
+  Sizes 16, 24, 32, 48, 64, 128 and 256, PNG-compressed.
+#>
 Add-Type -AssemblyName System.Drawing
-$assetDirectory = Join-Path $PSScriptRoot '../Assets'
-$frames = @()
-foreach ($size in @(16, 24, 32, 48, 64, 128, 256)) {
-    $bitmap = [System.Drawing.Bitmap]::new($size, $size)
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $graphics.SmoothingMode = 'AntiAlias'
-    $graphics.ScaleTransform($size / 256.0, $size / 256.0)
-    $background = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#155E75'))
-    $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $path.AddArc(8, 8, 72, 72, 180, 90)
-    $path.AddArc(176, 8, 72, 72, 270, 90)
-    $path.AddArc(176, 176, 72, 72, 0, 90)
-    $path.AddArc(8, 176, 72, 72, 90, 90)
-    $path.CloseFigure()
-    $graphics.FillPath($background, $path)
-    $ring = [System.Drawing.Pen]::new([System.Drawing.Color]::White, 19)
-    $graphics.DrawArc($ring, 55, 55, 146, 146, 48, 264)
-    $signal = [System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml('#67E8F9'), 19)
-    $signal.StartCap = 'Round'
-    $signal.EndCap = 'Round'
-    $signal.LineJoin = 'Round'
-    $graphics.DrawLines($signal, [System.Drawing.PointF[]]@(
-        [System.Drawing.PointF]::new(87, 128), [System.Drawing.PointF]::new(168, 128),
-        [System.Drawing.PointF]::new(145, 105)))
-    $graphics.DrawLine($signal, 168, 128, 145, 151)
-    $stream = [System.IO.MemoryStream]::new()
-    $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
-    $frames += ,@($size, $stream.ToArray())
-    if ($size -eq 256) { $bitmap.Save((Join-Path $assetDirectory 'App.png'), [System.Drawing.Imaging.ImageFormat]::Png) }
-    $stream.Dispose()
-    $signal.Dispose()
-    $ring.Dispose()
-    $path.Dispose()
-    $background.Dispose()
-    $graphics.Dispose()
-    $bitmap.Dispose()
+$out = Join-Path $PSScriptRoot '..\rust\app\assets\App.ico'
+$sizes = 16, 24, 32, 48, 64, 128, 256
+
+function New-Frame([int]$n) {
+    $s = 4 * $n  # supersample, then downscale for clean edges
+    $bmp = New-Object System.Drawing.Bitmap $s, $s
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $r = $s * 0.22; $d = 2 * $r; $m = $s * 0.04; $w = $s - 2 * $m
+    $path.AddArc($m, $m, $d, $d, 180, 90); $path.AddArc($m + $w - $d, $m, $d, $d, 270, 90)
+    $path.AddArc($m + $w - $d, $m + $w - $d, $d, $d, 0, 90); $path.AddArc($m, $m + $w - $d, $d, $d, 90, 90); $path.CloseFigure()
+    $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#141922'))), $path)
+    $g.DrawPath((New-Object System.Drawing.Pen ([System.Drawing.ColorTranslator]::FromHtml('#2A3345')), ($s * 0.02)), $path)
+    $mint = [System.Drawing.ColorTranslator]::FromHtml('#3EE6C1')
+    $c = $s / 2.0
+    $ringR = $s * 0.27
+    $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(110, $mint)), ($s * 0.07)
+    $g.DrawEllipse($pen, $c - $ringR, $c - $ringR, 2 * $ringR, 2 * $ringR)
+    $dotR = $s * 0.115
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush $mint), $c - $dotR, $c - $dotR, 2 * $dotR, 2 * $dotR)
+    $g.Dispose()
+    $small = New-Object System.Drawing.Bitmap $n, $n
+    $g2 = [System.Drawing.Graphics]::FromImage($small)
+    $g2.InterpolationMode = 'HighQualityBicubic'; $g2.SmoothingMode = 'HighQuality'; $g2.PixelOffsetMode = 'HighQuality'
+    $g2.DrawImage($bmp, 0, 0, $n, $n); $g2.Dispose(); $bmp.Dispose()
+    $ms = New-Object System.IO.MemoryStream
+    $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $small.Dispose()
+    ,$ms.ToArray()
 }
-$file = [System.IO.File]::Create((Join-Path $assetDirectory 'App.ico'))
-$writer = [System.IO.BinaryWriter]::new($file)
-try {
-    $writer.Write([uint16]0)
-    $writer.Write([uint16]1)
-    $writer.Write([uint16]$frames.Count)
-    $offset = 6 + 16 * $frames.Count
-    foreach ($frame in $frames) {
-        $dimension = if ($frame[0] -eq 256) { 0 } else { $frame[0] }
-        $writer.Write([byte]$dimension)
-        $writer.Write([byte]$dimension)
-        $writer.Write([byte]0)
-        $writer.Write([byte]0)
-        $writer.Write([uint16]1)
-        $writer.Write([uint16]32)
-        $writer.Write([uint32]$frame[1].Length)
-        $writer.Write([uint32]$offset)
-        $offset += $frame[1].Length
-    }
-    foreach ($frame in $frames) { $writer.Write([byte[]]$frame[1]) }
-} finally { $writer.Dispose() }
+
+$frames = foreach ($n in $sizes) { ,(New-Frame $n) }
+$fs = [System.IO.File]::Create($out)
+$bw = New-Object System.IO.BinaryWriter $fs
+$bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
+$offset = 6 + 16 * $sizes.Count
+for ($i = 0; $i -lt $sizes.Count; $i++) {
+    $n = $sizes[$i]; $b = $frames[$i]
+    $bw.Write([byte]($(if ($n -ge 256) { 0 } else { $n }))); $bw.Write([byte]($(if ($n -ge 256) { 0 } else { $n })))
+    $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([uint16]1); $bw.Write([uint16]32)
+    $bw.Write([uint32]$b.Length); $bw.Write([uint32]$offset); $offset += $b.Length
+}
+foreach ($b in $frames) { $bw.Write([byte[]]$b) }
+$bw.Dispose(); $fs.Dispose()
+Write-Host "Wrote $out ($($sizes -join ', ') px)"

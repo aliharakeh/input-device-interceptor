@@ -10,20 +10,21 @@ touch, gamepad or telephony HID device.
 
 - Lists paired Bluetooth devices first (Classic and LE entries of the same device are merged), with their
   connection state, followed by every input collection Windows reports.
-- Each entry has an event counter. If you don't know which entry is your device, press one of its buttons and see
-  which counter goes up.
+- The sidebar shows each device with an event counter. If you don't know which entry is your device, press one of
+  its buttons: its row pulses and its counter goes up.
 
 ### Live input inspector
 
-- Shows the last button pressed and what Windows does with it by default (for example "Volume up" or "Scroll").
-- The **Live log** tab lists every event from the selected device: time, action, button name, HID code, default
-  Windows behavior, which collection sent it, and the raw report bytes.
-- Filters:
-  - **Applied actions only** keeps only the inputs that make Windows do something (volume, media, scroll, swipe,
-    tap…).
-  - **Show releases & repeats** includes key-up and auto-repeat events.
-  - **Record movement** logs mouse and touch movement.
-- **Copy log** copies the visible rows as tab-separated text, so you can paste them into a spreadsheet.
+- The signal card shows the last input and what Windows does with it by default (for example "Volume up" or
+  "Scroll"), plus the mapping result if one ran.
+- The **Stream** tab lists every event from the selected device: time, action, button name, HID code, default
+  Windows behavior, which collection sent it, and the raw report bytes. Click a row for its details.
+- Filter chips:
+  - **Applied** keeps only the inputs that make Windows do something (volume, media, scroll, swipe, tap…).
+  - **Releases & repeats** includes key-up and auto-repeat events.
+  - **Movement** logs mouse and touch movement.
+- **Pause** freezes the view while input keeps being counted. **Copy** copies the visible rows as tab-separated
+  text, so you can paste them into a spreadsheet.
 
 ### Mappings
 
@@ -40,9 +41,9 @@ window isn't focused.
 - **Block default:** stops the input's normal Windows action for keys and media keys (volume, play/pause…). Only
   the mapped device is blocked; the same key from your normal keyboard still works.
 - A mapping can target a whole Bluetooth device or a single input collection.
-- **Map last input** creates a mapping for whatever you just pressed or swiped. **Add mapping** creates one from a
-  list of triggers.
-- **Mappings active** turns every mapping off at once without deleting them.
+- **Remap this** (on the signal card) creates a mapping for whatever you just pressed or swiped. **Add mapping**
+  creates one from a searchable list of triggers. Shortcuts are recorded by pressing the combination.
+- **Mappings** in the sidebar turns every mapping off at once without deleting them.
 
 ### Touch blocking
 
@@ -64,30 +65,28 @@ channel from Windows with [HidHide](https://github.com/nefarius/HidHide), a free
 ## Requirements
 
 - Windows 10 (version 2004) or later
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) to build
+- [Rust](https://rustup.rs) (stable, MSVC toolchain) to build; no other runtime is needed to run
 - [HidHide](https://github.com/nefarius/HidHide/releases/latest), only for touch blocking
 
 ## Build and run
 
-Build from the repository root with the .NET 10 SDK on Windows. The runnable app always goes in `publish/`:
+Build from the repository root on Windows. The runnable app always goes in `publish/`:
 
 ```powershell
-dotnet build .\InputDeviceInterceptor.csproj -c Release -o .\publish
+./tools/Build.ps1
 .\publish\InputDeviceInterceptor.exe
 ```
 
-Use `publish/InputDeviceInterceptor.exe` for shortcuts and startup registration. Quit the running app through
-its **Quit** button or tray menu before rebuilding if the executable is locked; keep using the same folder.
+The exe is self-contained (fonts and icon are embedded). Use `publish/InputDeviceInterceptor.exe` for shortcuts
+and startup registration. Quit the running app through its **Quit** button or tray menu before rebuilding if the
+executable is locked. A release build takes a few minutes.
 
-To make a single self-contained exe in the same location:
-
-```sh
-dotnet publish InputDeviceInterceptor.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
-```
+Checks (from `rust/`): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 
 ## Settings
 
-Open **Settings** in the navigation row at the top to change application behavior:
+Open **Settings** at the bottom of the sidebar to change application behavior (the theme can follow the system
+or be set to light or dark):
 
 - **Start with Windows** launches the app in the system tray when you sign in to your Windows account.
   This uses the current executable location; after moving the app, switch this off and on again.
@@ -102,9 +101,9 @@ Settings are saved in `%AppData%\InputDeviceInterceptor\`:
 
 - `mappings.json`: your mapping rules
 - `touch-block.json`: which touch collections are blocked
-- `settings.json`: close-to-tray preference
+- `settings.json`: close-to-tray, theme and reduce-motion preferences
 
-The original app icon is included at multiple sizes in `Assets/App.ico`. Regenerate it with
-`./tools/Generate-Icon.ps1`. Run `./tools/Test-App.ps1` for a WPF smoke check of the settings page,
-icons, tray restore, and quit behavior (requires an interactive Windows desktop).
-`./tools/Test-TouchSession.ps1` verifies touch lifecycle behavior with a fake driver, without changing any devices.
+The app icon is `rust/app/assets/App.ico`; regenerate it with `./tools/Generate-Icon.ps1`.
+Run `./tools/Test-App.ps1` after a build for a smoke check of tray start, close to tray, single instance and
+Quit (requires an interactive Windows desktop; it uses a temporary settings folder). Touch-session logic is
+covered by `cargo test`. Headless UI screenshots: `docs/ui-screens/`.

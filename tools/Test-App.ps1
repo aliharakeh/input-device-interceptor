@@ -1,126 +1,96 @@
+<#
+.SYNOPSIS
+    Smoke checks of the built app: tray start, close to tray, single instance, Quit.
+.DESCRIPTION
+    Runs publish/InputDeviceInterceptor.exe (or -Exe) on the interactive desktop with the real input
+    backend, but with APPDATA pointing at an empty temporary folder: your rules and touch-blocking
+    preferences are not read or changed, and no administrator prompt can appear.
+
+    Refuses to run while the app is already running. Logic, touch-session and view tests are in
+    `cargo test` (run from rust/).
+#>
+param(
+    [string]$Exe = (Join-Path $PSScriptRoot '..\publish\InputDeviceInterceptor.exe')
+)
 $ErrorActionPreference = 'Stop'
-$projectDirectory = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$testDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('input-interceptor-test-' + [guid]::NewGuid())
-New-Item -ItemType Directory $testDirectory | Out-Null
-$env:DOTNET_CLI_HOME = Join-Path ([System.IO.Path]::GetTempPath()) 'input-interceptor-dotnet'
-if (!$env:NUGET_PACKAGES) { $env:NUGET_PACKAGES = Join-Path $env:USERPROFILE '.nuget/packages' }
-$projectReference = [System.Security.SecurityElement]::Escape((Join-Path $projectDirectory 'InputDeviceInterceptor.csproj'))
-@"
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-    <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
-    <Nullable>enable</Nullable>
-    <NoWarn>WPF0001</NoWarn>
-  </PropertyGroup>
-  <ItemGroup><ProjectReference Include="$projectReference" /></ItemGroup>
-</Project>
-"@ | Set-Content (Join-Path $testDirectory 'Smoke.csproj')
-@'
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
+if (Get-Process InputDeviceInterceptor -ErrorAction SilentlyContinue) {
+    throw 'Input Device Interceptor is already running. Quit it first.'
+}
+
+Add-Type @'
 using System;
-using System.Reflection;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Threading;
-using InputDeviceInterceptor;
-using InputDeviceInterceptor.Settings;
-
-static class Smoke
-{
-    static void Check(bool condition, string message)
-    {
-        if (!condition) throw new Exception(message);
-        Console.WriteLine("PASS: " + message);
-    }
-
-    [STAThread]
-    static int Main()
-    {
-        var app = new App { ThemeMode = ThemeMode.System };
-        var window = new MainWindow();
-        // Keep UI checks independent of the user's saved device/driver preferences.
-        var touchState = (InputDeviceInterceptor.Mapping.TouchBlockState)typeof(MainWindow)
-            .GetField("_touchBlock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
-        touchState.Collections.Clear();
-        app.MainWindow = window;
-        int result = 0;
-        bool closed = false;
-        System.Windows.Forms.NotifyIcon? tray = null;
-        window.Closed += (_, _) => closed = true;
-        window.Loaded += (_, _) => app.Dispatcher.BeginInvoke(new Action(() =>
-        {
-            try
-            {
-                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-                var settings = (AppSettings)typeof(MainWindow).GetField("_settings", flags)!.GetValue(window)!;
-                settings.CloseToTray = true;
-                tray = (System.Windows.Forms.NotifyIcon)typeof(MainWindow).GetField("_trayIcon", flags)!.GetValue(window)!;
-                Check(window.Icon != null && tray.Icon != null && tray.Visible, "Application and tray icons load");
-                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--startup") >= 0)
-                {
-                    Check(!window.IsVisible, "Windows startup launches in the tray");
-                    ((System.Windows.Forms.ToolStripMenuItem)tray.ContextMenuStrip!.Items[0]).PerformClick();
-                }
-                var tabs = (TabControl)window.FindName("Tabs");
-                var navigation = (ListBox)window.FindName("Navigation");
-                Check(navigation.TranslatePoint(new Point(), window).Y < ((ComboBox)window.FindName("DevicePicker")).TranslatePoint(new Point(), window).Y,
-                    "Navigation stays above the device inspector");
-                navigation.SelectedIndex = 1;
-                Check(tabs.SelectedIndex == 1, "Top navigation opens Mappings");
-                navigation.SelectedIndex = 0;
-                Check(tabs.SelectedIndex == 0, "Top navigation opens Live log");
-                var settingsTab = (TabItem)window.FindName("SettingsTab");
-                navigation.SelectedIndex = 2;
-                window.UpdateLayout();
-                Check(tabs.SelectedItem == settingsTab, "Settings page opens");
-                Check(navigation.IsVisible, "Top navigation remains visible on Settings");
-                Check(!((ComboBox)window.FindName("DevicePicker")).IsVisible, "Settings page hides the device inspector");
-                Check(((CheckBox)window.FindName("StartWithWindowsBox")).IsVisible, "Startup setting is visible");
-                Check(((CheckBox)window.FindName("CloseToTrayBox")).IsVisible, "Tray setting is visible");
-                var buildCommand = typeof(StartupRegistration).GetMethod("BuildCommand", BindingFlags.Static | BindingFlags.NonPublic)!;
-                string command = (string)buildCommand.Invoke(null, null)!;
-                Check(command.StartsWith("\"") && command.EndsWith("\" --startup"), "Startup command quotes the executable and requests tray launch");
-                window.Close();
-                Check(!window.IsVisible && !closed && tray.Visible, "Close hides to tray without ending the app");
-                ((System.Windows.Forms.ToolStripMenuItem)tray.ContextMenuStrip!.Items[0]).PerformClick();
-                Check(window.IsVisible, "Tray Open restores the window");
-                string mode = Environment.GetEnvironmentVariable("INTERCEPTOR_SMOKE_MODE") ?? "tray";
-                if (mode == "close")
-                {
-                    settings.CloseToTray = false;
-                    window.Close();
-                }
-                else if (mode == "button")
-                    typeof(MainWindow).GetMethod("Quit_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
-                else
-                    ((System.Windows.Forms.ToolStripMenuItem)tray.ContextMenuStrip.Items[2]).PerformClick();
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(ex);
-                result = 1;
-                app.Shutdown();
-            }
-        }), DispatcherPriority.ApplicationIdle);
-        app.Run(window);
-        if (result == 0)
-        {
-            try { Check(closed && tray != null && !tray.Visible, "Exit closes the app and removes its tray icon"); }
-            catch (Exception ex) { Console.Error.WriteLine(ex); result = 1; }
-        }
-        return result;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class AppWindow {
+    delegate bool EnumProc(IntPtr hwnd, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr p);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    // The app's main window (not the tray or input helper windows).
+    public static IntPtr Find(int pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, p) => {
+            uint owner; GetWindowThreadProcessId(h, out owner);
+            var title = new StringBuilder(256); GetWindowText(h, title, 256);
+            var cls = new StringBuilder(256); GetClassName(h, cls, 256);
+            if (owner == pid && title.ToString() == "Input Device Interceptor" && !cls.ToString().StartsWith("Rune") && !cls.ToString().StartsWith("InputDevice")) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
 }
-'@ | Set-Content (Join-Path $testDirectory 'Program.cs')
-dotnet run --project (Join-Path $testDirectory 'Smoke.csproj') -p:NuGetAudit=false --ignore-failed-sources
-if ($LASTEXITCODE -ne 0) { throw 'Application smoke checks failed.' }
-try {
-    foreach ($mode in @('button', 'close')) {
-        $env:INTERCEPTOR_SMOKE_MODE = $mode
-        Write-Output "Checking exit mode: $mode (with Windows startup launch)"
-        dotnet run --no-build --project (Join-Path $testDirectory 'Smoke.csproj') -- --startup
-        if ($LASTEXITCODE -ne 0) { throw "Application smoke checks failed: $mode" }
+'@
+
+function Check([bool]$ok, [string]$what) {
+    if (-not $ok) { throw "FAIL: $what" }
+    Write-Host "PASS: $what"
+}
+function Wait-For([scriptblock]$condition, [int]$seconds = 15) {
+    $until = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $until) {
+        if (& $condition) { return $true }
+        Start-Sleep -Milliseconds 200
     }
-} finally { Remove-Item Env:INTERCEPTOR_SMOKE_MODE -ErrorAction SilentlyContinue }
+    return $false
+}
+function Visible($process) {
+    $h = [AppWindow]::Find($process.Id)
+    return $h -ne [IntPtr]::Zero -and [AppWindow]::IsWindowVisible($h)
+}
+
+$appData = Join-Path ([System.IO.Path]::GetTempPath()) ('interceptor-test-' + [guid]::NewGuid())
+New-Item -ItemType Directory $appData | Out-Null
+$realAppData = $env:APPDATA
+$env:APPDATA = $appData
+try {
+    # --quit-after runs the same Quit flow as the Quit button, so no run is ever force-killed.
+    $app = Start-Process $Exe -ArgumentList '--quit-after', '20' -PassThru
+    Check (Wait-For { Visible $app }) 'The window opens'
+    Start-Sleep 2
+    $cpu = $app.TotalProcessorTime
+    Start-Sleep 5
+    $app.Refresh()
+    Write-Host ("INFO: CPU while open and idle: {0:n1}% of one core" -f (($app.TotalProcessorTime - $cpu).TotalSeconds / 5 * 100))
+    [void][AppWindow]::PostMessage([AppWindow]::Find($app.Id), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    Check (Wait-For { -not (Visible $app) }) 'Close hides the window'
+    Check (-not $app.HasExited) 'The app keeps running in the tray'
+    $second = Start-Process $Exe -PassThru
+    Check ($second.WaitForExit(15000) -and $second.ExitCode -eq 0) 'A second launch exits'
+    Check (Wait-For { Visible $app }) 'The second launch shows the first window again'
+    Check ($app.WaitForExit(40000) -and $app.ExitCode -eq 0) 'Quit exits cleanly'
+
+    $app = Start-Process $Exe -ArgumentList '--startup', '--quit-after', '6' -PassThru
+    Start-Sleep 3
+    Check (-not $app.HasExited -and -not (Visible $app)) 'Windows startup (--startup) starts hidden in the tray'
+    Check ($app.WaitForExit(30000) -and $app.ExitCode -eq 0) 'Quit exits cleanly from the tray'
+}
+finally {
+    $env:APPDATA = $realAppData
+    # Every launch above quits by itself; wait rather than kill.
+    [void](Wait-For { -not (Get-Process InputDeviceInterceptor -ErrorAction SilentlyContinue) } 40)
+    Remove-Item -Recurse -Force $appData -ErrorAction SilentlyContinue
+}
