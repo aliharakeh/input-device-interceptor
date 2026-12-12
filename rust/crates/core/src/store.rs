@@ -13,12 +13,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::mapping::MappingRule;
 use crate::touch::TouchBlockState;
+use crate::volume::VolumeDefaults;
 
 /// Folder name under `%AppData%`.
 pub const APP_FOLDER: &str = "InputDeviceInterceptor";
 pub const MAPPINGS_FILE: &str = "mappings.json";
 pub const TOUCH_BLOCK_FILE: &str = "touch-block.json";
 pub const SETTINGS_FILE: &str = "settings.json";
+pub const VOLUMES_FILE: &str = "volumes.json";
 
 /// `{appdata}\InputDeviceInterceptor`.
 pub fn data_dir(appdata: impl AsRef<Path>) -> PathBuf {
@@ -73,6 +75,64 @@ impl<'de> Deserialize<'de> for Theme {
     }
 }
 
+/// Which GPU draws the window. Read at start; a change applies after a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum GpuChoice {
+    /// Rune's automatic choice (the GPU driving the display).
+    #[default]
+    Auto,
+    /// The power-saving GPU (usually integrated).
+    LowPower,
+    /// The high-performance GPU (usually dedicated).
+    HighPerformance,
+    /// A specific adapter, by name as Windows reports it.
+    Adapter(String),
+}
+
+impl GpuChoice {
+    const ADAPTER_PREFIX: &'static str = "Adapter:";
+
+    pub fn to_text(&self) -> String {
+        match self {
+            GpuChoice::Auto => "Auto".into(),
+            GpuChoice::LowPower => "LowPower".into(),
+            GpuChoice::HighPerformance => "HighPerformance".into(),
+            GpuChoice::Adapter(name) => format!("{}{name}", Self::ADAPTER_PREFIX),
+        }
+    }
+
+    /// Anything unknown or blank means `Auto`.
+    pub fn from_text(s: &str) -> GpuChoice {
+        let s = s.trim();
+        if let Some(name) = s.strip_prefix(Self::ADAPTER_PREFIX) {
+            let name = name.trim();
+            return if name.is_empty() {
+                GpuChoice::Auto
+            } else {
+                GpuChoice::Adapter(name.to_owned())
+            };
+        }
+        match s.to_ascii_lowercase().as_str() {
+            "lowpower" => GpuChoice::LowPower,
+            "highperformance" => GpuChoice::HighPerformance,
+            _ => GpuChoice::Auto,
+        }
+    }
+}
+
+impl Serialize for GpuChoice {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_text())
+    }
+}
+
+impl<'de> Deserialize<'de> for GpuChoice {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<GpuChoice, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(value.as_str().map(GpuChoice::from_text).unwrap_or_default())
+    }
+}
+
 /// `settings.json`. `CloseToTray` is shared with the C# app; `Theme` and `ReduceMotion` are new (the C# app
 /// ignores them when reading, and drops them when it saves).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +141,18 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     pub theme: Theme,
     pub reduce_motion: bool,
+    /// Device keys (`bt:{container}`, `dev:{path}`) moved to the sidebar's "Hidden" section.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_devices: Vec<String>,
+    /// Open hidden in the tray on every start, not only when started with Windows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_minimized: bool,
+    #[serde(skip_serializing_if = "is_auto")]
+    pub gpu: GpuChoice,
+}
+
+fn is_auto(g: &GpuChoice) -> bool {
+    *g == GpuChoice::Auto
 }
 
 impl Default for AppSettings {
@@ -89,6 +161,9 @@ impl Default for AppSettings {
             close_to_tray: true,
             theme: Theme::System,
             reduce_motion: false,
+            hidden_devices: Vec::new(),
+            start_minimized: false,
+            gpu: GpuChoice::Auto,
         }
     }
 }
@@ -186,6 +261,18 @@ impl Store {
 
     pub fn save_settings(&self, settings: &AppSettings) -> io::Result<()> {
         save_atomic(&self.settings_path(), &to_json(settings))
+    }
+
+    pub fn volumes_path(&self) -> PathBuf {
+        self.dir.join(VOLUMES_FILE)
+    }
+
+    pub fn load_volumes(&self) -> VolumeDefaults {
+        load_or_default(&self.volumes_path())
+    }
+
+    pub fn save_volumes(&self, volumes: &VolumeDefaults) -> io::Result<()> {
+        save_atomic(&self.volumes_path(), &to_json(volumes))
     }
 }
 
@@ -365,6 +452,7 @@ mod tests {
             close_to_tray: true,
             theme: Theme::Dark,
             reduce_motion: true,
+            ..AppSettings::default()
         };
         assert_eq!(
             to_json(&s),
@@ -380,6 +468,31 @@ mod tests {
         );
         assert_eq!(from_json::<AppSettings>(r#"{"Theme":2}"#).unwrap().theme, Theme::System);
         assert!(from_json::<AppSettings>("\u{feff}{\"CloseToTray\": false}").is_ok());
+    }
+
+    #[test]
+    fn gpu_choice_and_start_minimized_round_trip() {
+        for g in [
+            GpuChoice::Auto,
+            GpuChoice::LowPower,
+            GpuChoice::HighPerformance,
+            GpuChoice::Adapter("NVIDIA GeForce RTX 4070".into()),
+        ] {
+            assert_eq!(GpuChoice::from_text(&g.to_text()), g);
+        }
+        assert_eq!(GpuChoice::from_text("Adapter:  "), GpuChoice::Auto);
+        assert_eq!(GpuChoice::from_text("nonsense"), GpuChoice::Auto);
+        let s = AppSettings {
+            start_minimized: true,
+            gpu: GpuChoice::HighPerformance,
+            ..AppSettings::default()
+        };
+        let json = to_json(&s);
+        assert!(json.contains("\"StartMinimized\": true") && json.contains("\"Gpu\": \"HighPerformance\""));
+        assert_eq!(from_json::<AppSettings>(&json).unwrap(), s);
+        assert!(!to_json(&AppSettings::default()).contains("Gpu"));
+        let odd: AppSettings = from_json(r#"{"Gpu":3}"#).unwrap();
+        assert_eq!(odd.gpu, GpuChoice::Auto);
     }
 
     #[test]
@@ -401,9 +514,16 @@ mod tests {
             close_to_tray: false,
             theme: Theme::Light,
             reduce_motion: true,
+            ..AppSettings::default()
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.load_settings(), settings);
+        let hiding = AppSettings {
+            hidden_devices: vec!["bt:0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9".into()],
+            ..AppSettings::default()
+        };
+        store.save_settings(&hiding).unwrap();
+        assert_eq!(store.load_settings(), hiding);
         assert!(!store.dir().join("settings.json.tmp").exists());
 
         // Files written by the C# app.

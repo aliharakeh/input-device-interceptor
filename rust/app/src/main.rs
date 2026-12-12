@@ -15,7 +15,7 @@ mod views;
 use std::sync::Arc;
 use std::time::Duration;
 
-use idi_core::store::{Store, data_dir_from_env};
+use idi_core::store::{AppSettings, GpuChoice, Store, data_dir_from_env};
 use idi_platform::touch_service::TouchEvent;
 use rune::{App, AppSpec, CloseResponse, Tx};
 
@@ -88,9 +88,21 @@ const SCENES: &[Scene] = &[
         s.rule_menu = s.selected_rules().first().map(|r| r.id);
     }),
     ("touch", |s| *s = State::demo_scene(Section::Touch)),
+    ("sound", |s| *s = State::demo_scene(Section::Sound)),
+    ("hidden", |s| {
+        *s = State::demo();
+        let key = s.bluetooth[2].device_key();
+        s.settings.hidden_devices.push(key);
+        s.show_hidden = true;
+    }),
     ("settings", |s| {
         *s = State::demo();
         s.settings_open = true;
+    }),
+    ("settings-gpu", |s| {
+        *s = State::demo();
+        s.settings_open = true;
+        s.gpu_select_open = true;
     }),
     ("empty", |s| {
         *s = State::demo();
@@ -120,8 +132,41 @@ fn main() -> anyhow::Result<()> {
     run_ui(flags)
 }
 
+/// Picks the GPU before any window or GPU thread exists. Returns the power preference to hand to Rune.
+/// A named adapter is pinned through `WGPU_ADAPTER_NAME` (a value the user set in the environment wins);
+/// one that is no longer installed falls back to the automatic choice.
+fn choose_gpu(choice: &GpuChoice) -> Option<rune::wgpu::PowerPreference> {
+    match choice {
+        GpuChoice::Auto => None,
+        GpuChoice::LowPower => Some(rune::wgpu::PowerPreference::LowPower),
+        GpuChoice::HighPerformance => Some(rune::wgpu::PowerPreference::HighPerformance),
+        GpuChoice::Adapter(name) => {
+            if std::env::var_os("WGPU_ADAPTER_NAME").is_some() {
+                tracing::info!("WGPU_ADAPTER_NAME is set; the GPU setting is ignored");
+            } else if idi_platform::gpu::adapter_names().iter().any(|a| a == name) {
+                // SAFETY: called at the top of `run_ui`, before the app starts any thread.
+                unsafe { std::env::set_var("WGPU_ADAPTER_NAME", name) };
+                tracing::info!("drawing on {name}");
+            } else {
+                tracing::warn!("GPU \"{name}\" not found; using the automatic choice");
+            }
+            None
+        }
+    }
+}
+
 fn run_ui(flags: Flags) -> anyhow::Result<()> {
     let headless = rune::is_headless();
+    let live = !headless && !flags.demo && !flags.gallery;
+    // Settings are read before the window exists: they choose the GPU and whether the window opens.
+    let boot: AppSettings = if live {
+        data_dir_from_env()
+            .map(|d| Store::new(d).load_settings())
+            .unwrap_or_default()
+    } else {
+        AppSettings::default()
+    };
+    let power = choose_gpu(&boot.gpu);
     rune::set_app_id(APP_ID);
     if !headless && !flags.demo && !flags.gallery && !rune::single_instance(APP_ID) {
         tracing::info!("another instance runs; it was asked to show its window");
@@ -143,11 +188,13 @@ fn run_ui(flags: Flags) -> anyhow::Result<()> {
         .on_close_request(on_close_request)
         .on_reopen(on_reopen)
         .ambient_fps(60.0);
-    if flags.startup && !flags.demo {
+    if let Some(p) = power {
+        app = app.gpu_power_preference(p);
+    }
+    if (flags.startup || (live && boot.start_minimized)) && !flags.demo {
         app = app.windowless();
     }
     let handle = app.handle();
-    let live = !headless && !flags.demo && !flags.gallery;
     let mut tray = None;
     if live {
         match tray::install(APP_ID, TITLE, handle.clone()) {
@@ -156,12 +203,15 @@ fn run_ui(flags: Flags) -> anyhow::Result<()> {
         }
     }
     let tray_for_state = tray.clone();
+    let started_gpu = boot.gpu.clone();
     let init_handle = handle.clone();
     let demo = flags.demo;
     let gallery = flags.gallery;
     app = app.init(move || {
         if live {
-            live_state(init_handle, tray_for_state)
+            let mut s = live_state(init_handle, tray_for_state);
+            s.gpu_started = started_gpu;
+            s
         } else {
             let mut s = State::demo();
             s.gallery = gallery;
@@ -196,15 +246,20 @@ fn live_state(handle: rune::AppHandle<State>, tray: Option<Arc<rune::Tray>>) -> 
     s.handle = Some(handle.clone());
     s.tray = tray;
     s.hidhide_installed = idi_platform::hidhide::is_installed();
+    s.gpu_adapters = idi_platform::gpu::adapter_names();
     s.refresh_login_item();
     if let Some(dir) = data_dir_from_env() {
         s.data_folder = dir.display().to_string();
         let store = Store::new(dir);
         s.settings = store.load_settings();
         s.rules = store.load_mappings();
+        s.volumes = store.load_volumes();
         s.sync_recorders();
         match Backend::start(handle, Store::new(store.dir()), s.rules.clone(), s.mappings_enabled) {
-            Ok(b) => s.backend = Some(b),
+            Ok(b) => {
+                s.backend = Some(b);
+                s.apply_saved_volumes();
+            }
             Err(e) => {
                 tracing::error!("could not start the input thread: {e}");
                 s.toast(format!("Could not start input capture: {e}"), ToastKind::Error);
@@ -226,7 +281,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(d) = s.backend.as_ref().map(Backend::drain) {
         let touch = s.backend.as_ref().and_then(Backend::touch_handle);
-        changed |= !(d.input.is_empty() && d.bluetooth.is_empty() && d.touch.is_empty());
+        changed |= !(d.input.is_empty() && d.bluetooth.is_empty() && d.touch.is_empty() && d.audio.is_empty());
+        for m in d.audio {
+            s.apply_audio(m);
+        }
         let had_bt = !d.bluetooth.is_empty();
         for m in d.bluetooth {
             s.apply_bluetooth(m);

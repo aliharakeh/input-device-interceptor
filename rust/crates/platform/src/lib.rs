@@ -1,6 +1,8 @@
 //! Safe wrappers over the Win32/WinRT calls used by Input Device Interceptor. All `unsafe` lives here.
 
+pub mod audio;
 pub mod bluetooth;
+pub mod gpu;
 pub mod hid;
 pub mod hidden_reader;
 pub mod hidhide;

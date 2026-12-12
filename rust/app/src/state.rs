@@ -10,6 +10,8 @@ use idi_core::mapping::{MappingOperation, MappingRule, device_key_bt, device_key
 use idi_core::model::{BluetoothDevice, DeviceId, DeviceInfo, Guid, InputEvent, MAX_EVENTS};
 use idi_core::store::{AppSettings, Store, Theme as ThemeSetting};
 use idi_core::triggers;
+use idi_core::volume::{VolumeDefaults, percent_text};
+use idi_platform::audio::{AudioEndpoint, AudioMsg};
 use idi_platform::bluetooth::BluetoothMsg;
 use idi_platform::input_thread::InputMsg;
 use idi_platform::raw_input::{DeviceEntry, display_order, is_direct_id, is_listed};
@@ -36,6 +38,7 @@ pub enum Section {
     Stream,
     Mappings,
     Touch,
+    Sound,
 }
 
 /// Where a sidebar pulse is shown.
@@ -125,6 +128,11 @@ pub struct State {
     pub hidhide_installed: bool,
     pub data_folder: String,
     pub quitting: bool,
+    /// Hardware GPUs Windows reports, for the "Graphics card" setting.
+    pub gpu_adapters: Vec<String>,
+    /// The GPU choice the app started with (a different saved one applies after a restart).
+    pub gpu_started: idi_core::store::GpuChoice,
+    pub gpu_select_open: bool,
 
     // devices
     pub devices: Vec<DeviceRow>,
@@ -164,6 +172,14 @@ pub struct State {
     pub touch: Option<TouchSnapshot>,
     hidden_paths: HashSet<String>,
 
+    // sound
+    pub volumes: VolumeDefaults,
+    pub audio: Vec<AudioEndpoint>,
+    pub volumes_dirty: bool,
+
+    /// The sidebar's "Hidden" section is open.
+    pub show_hidden: bool,
+
     // toasts
     pub toasts: Vec<ToastItem>,
     toast_seq: u64,
@@ -193,6 +209,9 @@ impl State {
             hidhide_installed: false,
             data_folder: String::new(),
             quitting: false,
+            gpu_adapters: Vec::new(),
+            gpu_started: idi_core::store::GpuChoice::Auto,
+            gpu_select_open: false,
             devices: Vec::new(),
             bluetooth: Vec::new(),
             selection: Selection::None,
@@ -222,6 +241,10 @@ impl State {
             deleted: None,
             touch: None,
             hidden_paths: HashSet::new(),
+            volumes: VolumeDefaults::default(),
+            audio: Vec::new(),
+            volumes_dirty: false,
+            show_hidden: false,
             toasts: Vec::new(),
             toast_seq: 0,
             rules_dirty: false,
@@ -506,6 +529,10 @@ impl State {
     pub fn apply_bluetooth(&mut self, msg: BluetoothMsg) {
         match msg {
             BluetoothMsg::Added(d) | BluetoothMsg::Changed(d) => {
+                let was = self.bt_by_container(d.container_id).is_some_and(|b| b.is_connected);
+                if d.is_connected && !was {
+                    self.device_connected(d.container_id);
+                }
                 match self.bluetooth.iter_mut().find(|b| b.container_id == d.container_id) {
                     Some(b) => {
                         b.name = d.name;
@@ -780,6 +807,7 @@ impl State {
         match section {
             Section::Stream | Section::Mappings => self.selection != Selection::None,
             Section::Touch => self.touch_panel().is_some(),
+            Section::Sound => self.selected_audio().is_some(),
         }
     }
 
@@ -980,6 +1008,171 @@ impl State {
         snap.panel(bt, self.visible_touch_collections(bt).len())
     }
 
+    // ------------------------------------------------------------------ sound
+
+    /// The selected Bluetooth device's container and its audio outputs, when it has any.
+    pub fn selected_audio(&self) -> Option<(Guid, Vec<&AudioEndpoint>)> {
+        let c = self.selected_bluetooth()?.container_id;
+        let eps: Vec<&AudioEndpoint> = self.audio.iter().filter(|e| e.container == c).collect();
+        (!eps.is_empty()).then_some((c, eps))
+    }
+
+    /// Current volume of a device: its first active output that reports one.
+    pub fn current_volume(&self, container: Guid) -> Option<f32> {
+        self.audio
+            .iter()
+            .filter(|e| e.container == container && e.active)
+            .find_map(|e| e.volume)
+    }
+
+    fn send_audio(&self, cmd: idi_platform::audio::AudioCommand) {
+        if let Some(b) = &self.backend {
+            b.audio(cmd);
+        }
+    }
+
+    /// A Bluetooth device just connected: set its saved default volume once its output is ready.
+    fn device_connected(&mut self, container: Guid) {
+        if let Some(level) = self.volumes.level_to_apply(container) {
+            self.send_audio(idi_platform::audio::AudioCommand::Apply {
+                container,
+                level,
+                wait: true,
+            });
+        }
+    }
+
+    /// At start: every device with an enabled default gets it as soon as its output is active.
+    pub fn apply_saved_volumes(&self) {
+        for d in self.volumes.devices.iter().filter(|d| d.enabled) {
+            self.send_audio(idi_platform::audio::AudioCommand::Apply {
+                container: d.container_id,
+                level: idi_core::volume::clamp_level(d.level),
+                wait: true,
+            });
+        }
+    }
+
+    pub fn apply_audio(&mut self, msg: AudioMsg) {
+        match msg {
+            AudioMsg::Endpoints(eps) => {
+                self.audio = eps;
+                if self.section == Section::Sound && !self.section_available(Section::Sound) {
+                    self.section = Section::Stream;
+                }
+            }
+            AudioMsg::Applied { container, level, .. } => {
+                tracing::info!("default volume {} set on {container}", percent_text(level));
+            }
+            AudioMsg::NotApplied { container } => {
+                tracing::info!("{container}: no active audio output; default volume not set");
+            }
+        }
+    }
+
+    fn device_name(&self, container: Guid) -> String {
+        self.bt_by_container(container)
+            .map(|b| b.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// Turns the default volume of a device on or off. Turning it on starts from the current volume.
+    pub fn toggle_default_volume(&mut self, container: Guid) {
+        let name = self.device_name(container);
+        let current = self.current_volume(container).unwrap_or(0.5);
+        let existed = self.volumes.get(container).is_some();
+        let d = self.volumes.entry(container, &name, current);
+        if existed {
+            d.enabled = !d.enabled;
+        }
+        let (enabled, level) = (d.enabled, d.level);
+        self.save_volumes();
+        if enabled {
+            self.send_audio(idi_platform::audio::AudioCommand::Apply {
+                container,
+                level,
+                wait: false,
+            });
+        }
+    }
+
+    /// Slider: sets the default (and the live volume, so it can be heard). Saves on release.
+    pub fn set_default_volume(&mut self, container: Guid, level: f32, commit: bool) {
+        let name = self.device_name(container);
+        let d = self.volumes.entry(container, &name, level);
+        d.level = idi_core::volume::clamp_level(level);
+        let (enabled, level) = (d.enabled, d.level);
+        self.volumes_dirty = true;
+        if enabled {
+            self.send_audio(idi_platform::audio::AudioCommand::Apply {
+                container,
+                level,
+                wait: false,
+            });
+        }
+        if commit {
+            self.save_volumes();
+        }
+    }
+
+    /// Saves the device's current volume as its default.
+    pub fn use_current_volume(&mut self, container: Guid) {
+        if let Some(v) = self.current_volume(container) {
+            let name = self.device_name(container);
+            self.volumes.entry(container, &name, v).level = v;
+            self.save_volumes();
+            self.toast(format!("Default volume set to {}", percent_text(v)), ToastKind::Info);
+        }
+    }
+
+    pub fn apply_default_now(&mut self, container: Guid) {
+        if let Some(level) = self.volumes.get(container).map(|d| d.level) {
+            self.send_audio(idi_platform::audio::AudioCommand::Apply {
+                container,
+                level,
+                wait: false,
+            });
+        }
+    }
+
+    pub fn save_volumes(&mut self) {
+        self.volumes_dirty = false;
+        if let Some(store) = &self.store
+            && let Err(e) = store.save_volumes(&self.volumes)
+        {
+            tracing::error!("could not save volumes: {e}");
+            self.toast(format!("Could not save the default volume: {e}"), ToastKind::Error);
+        }
+    }
+
+    // ------------------------------------------------------------------ hidden devices
+
+    pub fn is_key_hidden(&self, key: &str) -> bool {
+        self.settings.hidden_devices.iter().any(|k| k == key)
+    }
+
+    pub fn is_bt_hidden(&self, c: Guid) -> bool {
+        self.is_key_hidden(&device_key_bt(c))
+    }
+
+    pub fn is_dev_hidden(&self, d: &DeviceRow) -> bool {
+        self.is_key_hidden(&device_key_dev(&d.info.path))
+    }
+
+    /// Whether the selected device is hidden.
+    pub fn selection_hidden(&self) -> bool {
+        self.selected_device_key().is_some_and(|k| self.is_key_hidden(&k))
+    }
+
+    /// Hides or unhides a device (saved in settings). Its rules and audio defaults keep working.
+    pub fn set_hidden(&mut self, key: String, hidden: bool) {
+        self.settings.hidden_devices.retain(|k| *k != key);
+        if hidden {
+            self.settings.hidden_devices.push(key);
+        }
+        self.save_settings();
+    }
+
     pub fn apply_touch_snapshot(&mut self, snap: TouchSnapshot) {
         let hidden: Vec<String> = snap.hidden_paths().into_iter().map(str::to_owned).collect();
         self.hidhide_installed = snap.hidhide_installed;
@@ -1052,6 +1245,59 @@ mod tests {
         s.search = TextEdit::new("nothing like this");
         s.refresh_visible();
         assert_eq!(s.visible_rows().count(), 0);
+    }
+
+    #[test]
+    fn hiding_a_device_is_saved_in_settings_and_undone() {
+        let c = Guid(9);
+        let mut s = State::new();
+        s.apply_bluetooth(BluetoothMsg::Added(BluetoothDevice {
+            container_id: c,
+            ..BluetoothDevice::default()
+        }));
+        s.select(Selection::Bluetooth(c));
+        assert!(!s.selection_hidden());
+        s.set_hidden(device_key_bt(c), true);
+        s.set_hidden(device_key_bt(c), true);
+        assert!(s.is_bt_hidden(c) && s.selection_hidden());
+        assert_eq!(s.settings.hidden_devices.len(), 1, "no duplicates");
+        s.set_hidden(device_key_bt(c), false);
+        assert!(!s.is_bt_hidden(c));
+    }
+
+    #[test]
+    fn sound_tab_and_default_volume_follow_the_audio_outputs() {
+        let c = Guid(5);
+        let mut s = State::new();
+        s.apply_bluetooth(BluetoothMsg::Added(BluetoothDevice {
+            container_id: c,
+            name: "Buds".into(),
+            is_connected: true,
+            ..BluetoothDevice::default()
+        }));
+        s.select(Selection::Bluetooth(c));
+        assert!(!s.section_available(Section::Sound), "no audio output yet");
+        s.apply_audio(AudioMsg::Endpoints(vec![AudioEndpoint {
+            id: "ep".into(),
+            container: c,
+            name: "Headphones".into(),
+            active: true,
+            volume: Some(0.8),
+            muted: false,
+        }]));
+        assert!(s.section_available(Section::Sound));
+        s.section = Section::Sound;
+
+        s.toggle_default_volume(c);
+        assert_eq!(s.volumes.level_to_apply(c), Some(0.8), "starts from the current volume");
+        s.set_default_volume(c, 0.3, true);
+        assert_eq!(s.volumes.level_to_apply(c), Some(0.3));
+        s.toggle_default_volume(c);
+        assert_eq!(s.volumes.level_to_apply(c), None);
+        assert_eq!(s.volumes.get(c).unwrap().level, 0.3, "kept while off");
+
+        s.apply_audio(AudioMsg::Endpoints(Vec::new()));
+        assert_eq!(s.section, Section::Stream, "the tab goes away with the outputs");
     }
 
     #[test]

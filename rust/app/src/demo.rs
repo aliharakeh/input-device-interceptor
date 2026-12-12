@@ -10,6 +10,7 @@ use idi_platform::touch_service::TouchSnapshot;
 use crate::state::{Section, Selection, State};
 
 const RING: Guid = Guid(0x6fdd_c8a2_afde_11f0_b03a_3800_259e_f006);
+const HEADSET: Guid = Guid(0x2a2a_2b2b_3c3c_4d4d_5e5e_6f6f_7a7a_8b8b);
 const BOARD: Guid = Guid(0x1111_2222_3333_4444_5555_6666_7777_8888);
 
 fn info(path: &str, name: &str, kind: &str, vid_pid: &str, container: Option<Guid>, bt: bool) -> DeviceInfo {
@@ -62,6 +63,10 @@ impl State {
     pub fn demo() -> State {
         let mut s = State::new();
         s.hidhide_installed = true;
+        s.gpu_adapters = vec![
+            "Intel(R) Arc(TM) Graphics".into(),
+            "NVIDIA GeForce RTX 4070 Laptop GPU".into(),
+        ];
         s.data_folder = r"C:\Users\you\AppData\Roaming\InputDeviceInterceptor".into();
         s.bluetooth = vec![
             BluetoothDevice {
@@ -69,6 +74,13 @@ impl State {
                 name: "Smart Ring".into(),
                 is_connected: true,
                 transport: "Bluetooth LE".into(),
+                ..BluetoothDevice::default()
+            },
+            BluetoothDevice {
+                container_id: HEADSET,
+                name: "Studio Headphones".into(),
+                is_connected: true,
+                transport: "Bluetooth Classic".into(),
                 ..BluetoothDevice::default()
             },
             BluetoothDevice {
@@ -284,11 +296,23 @@ impl State {
             messages: Default::default(),
             connected: [RING].into_iter().collect(),
         });
+        s.audio = vec![idi_platform::audio::AudioEndpoint {
+            id: "{0.0.0.00000000}.{demo-headset}".into(),
+            container: HEADSET,
+            name: "Headphones (Studio Headphones)".into(),
+            active: true,
+            volume: Some(0.62),
+            muted: false,
+        }];
+        s.volumes.entry(HEADSET, "Studio Headphones", 0.35);
         s
     }
 
     pub fn demo_scene(section: Section) -> State {
         let mut s = State::demo();
+        if section == Section::Sound {
+            s.select(Selection::Bluetooth(HEADSET));
+        }
         s.section = section;
         s
     }

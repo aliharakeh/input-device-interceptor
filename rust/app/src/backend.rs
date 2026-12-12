@@ -15,6 +15,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use idi_core::mapping::MappingRule;
 use idi_core::model::{DeviceId, Guid};
 use idi_core::store::Store;
+use idi_platform::audio::{AudioCommand, AudioMsg, AudioService};
 use idi_platform::bluetooth::{self, BluetoothMsg, BluetoothWatcher};
 use idi_platform::input_thread::{InputCommand, InputCommands, InputMsg, InputThread, InputThreadOptions};
 use idi_platform::session_end::{DEFAULT_RESTORE_TIMEOUT, SessionEndWatcher};
@@ -59,6 +60,7 @@ pub struct Drained {
     pub input: Vec<InputMsg>,
     pub bluetooth: Vec<BluetoothMsg>,
     pub touch: Vec<TouchEvent>,
+    pub audio: Vec<AudioMsg>,
     /// A channel still had messages after the batch limit.
     pub more: bool,
 }
@@ -70,6 +72,8 @@ pub struct Backend {
     bluetooth_rx: Receiver<BluetoothMsg>,
     touch: Option<TouchService>,
     touch_rx: Receiver<TouchEvent>,
+    audio: Option<AudioService>,
+    audio_rx: Receiver<AudioMsg>,
     session: Option<SessionEndWatcher>,
     lookups: Option<Sender<(DeviceId, String)>>,
     lookup_worker: Option<JoinHandle<()>>,
@@ -139,6 +143,16 @@ impl Backend {
             }
         });
 
+        let (audio_tx, audio_rx) = unbounded();
+        let w = wake.clone();
+        let audio = match AudioService::spawn(audio_tx, Some(Box::new(move || w.signal()))) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                tracing::warn!("audio service unavailable: {e}");
+                None
+            }
+        };
+
         let (lookups, jobs) = unbounded::<(DeviceId, String)>();
         let lookup_worker = std::thread::Builder::new()
             .name("container-lookup".into())
@@ -152,6 +166,8 @@ impl Backend {
             bluetooth_rx,
             touch,
             touch_rx,
+            audio,
+            audio_rx,
             session,
             lookups: Some(lookups),
             lookup_worker,
@@ -164,7 +180,9 @@ impl Backend {
         d.input.extend(self.input_rx.try_iter().take(BATCH));
         d.bluetooth.extend(self.bluetooth_rx.try_iter().take(BATCH));
         d.touch.extend(self.touch_rx.try_iter().take(BATCH));
-        d.more = d.input.len() == BATCH || d.bluetooth.len() == BATCH || d.touch.len() == BATCH;
+        d.audio.extend(self.audio_rx.try_iter().take(BATCH));
+        d.more =
+            d.input.len() == BATCH || d.bluetooth.len() == BATCH || d.touch.len() == BATCH || d.audio.len() == BATCH;
         d
     }
 
@@ -189,6 +207,12 @@ impl Backend {
         }
     }
 
+    pub fn audio(&self, cmd: AudioCommand) {
+        if let Some(a) = &self.audio {
+            a.send(cmd);
+        }
+    }
+
     pub fn touch_handle(&self) -> Option<TouchHandle> {
         self.touch.as_ref().map(|t| t.handle())
     }
@@ -205,6 +229,9 @@ impl Backend {
         }
         if let Some(t) = self.touch.take() {
             t.shutdown();
+        }
+        if let Some(a) = self.audio.take() {
+            a.shutdown();
         }
         if let Some(mut b) = self.bluetooth.take() {
             b.stop();

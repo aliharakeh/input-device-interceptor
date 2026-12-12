@@ -8,6 +8,7 @@
 //! - [`key_block`]: the [`key_block::KeyBlocker`] state machine for the low-level keyboard hook.
 //! - [`touch`]: touch-blocking preferences and the [`touch::TouchBlockSession`].
 //! - [`store`]: the JSON files shared with the C# app.
+//! - [`volume`]: saved default volumes of audio devices.
 //! - [`text`]: .NET-compatible number formatting.
 
 pub mod decode;
@@ -19,3 +20,4 @@ pub mod tables;
 pub mod text;
 pub mod touch;
 pub mod triggers;
+pub mod volume;

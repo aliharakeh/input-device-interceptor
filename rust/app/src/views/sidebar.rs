@@ -16,7 +16,12 @@ pub const WIDTH: f32 = 280.0;
 pub fn build(s: &State, t: &Theme) -> El {
     let k = &t.kit;
     let mut bluetooth = Vec::new();
+    let mut hidden = Vec::new();
     for b in &s.bluetooth {
+        if s.is_bt_hidden(b.container_id) {
+            hidden.push(hidden_bt_row(s, t, b));
+            continue;
+        }
         bluetooth.push(bt_row(s, t, b));
         if s.expanded.contains(&b.container_id) {
             for d in s.collections_of(b.container_id) {
@@ -24,20 +29,30 @@ pub fn build(s: &State, t: &Theme) -> El {
             }
         }
     }
-    let others: Vec<El> = s.other_inputs().into_iter().map(|d| other_row(s, t, d)).collect();
+    let mut others = Vec::new();
+    for d in s.other_inputs() {
+        if s.is_dev_hidden(d) {
+            hidden.push(hidden_dev_row(s, t, d));
+        } else {
+            others.push(other_row(s, t, d));
+        }
+    }
+    let visible_bt = s.bluetooth.iter().filter(|b| !s.is_bt_hidden(b.container_id)).count();
 
     let mut sidebar = Sidebar::new()
         .label("Devices")
         .inset(8.0)
         .header_padding(8.0, 4.0)
         .row_gap(2.0);
-    sidebar = sidebar.section(SidebarSection::new("Bluetooth").count(s.bluetooth.len()).rows(
-        if bluetooth.is_empty() {
-            vec![empty_row(t, "No paired Bluetooth devices")]
-        } else {
-            bluetooth
-        },
-    ));
+    sidebar = sidebar.section(
+        SidebarSection::new("Bluetooth")
+            .count(visible_bt)
+            .rows(if bluetooth.is_empty() {
+                vec![empty_row(t, "No paired Bluetooth devices")]
+            } else {
+                bluetooth
+            }),
+    );
     sidebar = sidebar.section(
         SidebarSection::new("Other inputs")
             .count(others.len())
@@ -47,6 +62,15 @@ pub fn build(s: &State, t: &Theme) -> El {
                 others
             }),
     );
+    if !hidden.is_empty() {
+        sidebar = sidebar.section(
+            SidebarSection::new("Hidden")
+                .count(hidden.len())
+                .collapsed(!s.show_hidden)
+                .on_toggle(|s: &mut State, _| s.show_hidden = !s.show_hidden)
+                .rows(hidden),
+        );
+    }
     sidebar = sidebar.footer(footer(s, t));
 
     col()
@@ -179,6 +203,53 @@ fn other_row(s: &State, t: &Theme, d: &DeviceRow) -> El {
         r = r.badge(count_text(d.count));
     }
     r.build(&t.kit).key(format!("dev-{}", id.0)).help(d.info.tooltip())
+}
+
+fn unhide_button(t: &Theme, key: String, el_key: String) -> El {
+    IconButton::new(&icons::EYE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(rune_kit::ControlSize::Mini)
+        .label("Unhide")
+        .on_press(move |s: &mut State| s.set_hidden(key.clone(), false))
+        .build(&t.kit)
+        .key(el_key)
+}
+
+fn hidden_bt_row(s: &State, t: &Theme, b: &BluetoothDevice) -> El {
+    let c = b.container_id;
+    SidebarRow::new(b.name.clone())
+        .height(46.0)
+        .avatar(status_dot(
+            s,
+            t,
+            PulseKey::Bluetooth(c),
+            b.is_connected,
+            t.kit.c.icon_faint,
+        ))
+        .subtitle(b.status())
+        .selected(s.selection == Selection::Bluetooth(c))
+        .trailing(unhide_button(t, b.device_key(), format!("unhide-bt-{c}")))
+        .on_select(move |s: &mut State, _| s.select(Selection::Bluetooth(c)))
+        .build(&t.kit)
+        .key(format!("hidden-bt-{c}"))
+}
+
+fn hidden_dev_row(s: &State, t: &Theme, d: &DeviceRow) -> El {
+    let id = d.id;
+    SidebarRow::new(s.display_name(&d.info))
+        .height(46.0)
+        .avatar(status_dot(s, t, PulseKey::Device(id), true, t.kit.c.icon_faint))
+        .subtitle(d.info.kind.clone())
+        .selected(s.selection == Selection::Device(id))
+        .trailing(unhide_button(
+            t,
+            idi_core::mapping::device_key_dev(&d.info.path),
+            format!("unhide-dev-{}", id.0),
+        ))
+        .on_select(move |s: &mut State, _| s.select(Selection::Device(id)))
+        .build(&t.kit)
+        .key(format!("hidden-dev-{}", id.0))
+        .help(d.info.tooltip())
 }
 
 fn count_text(n: u64) -> String {

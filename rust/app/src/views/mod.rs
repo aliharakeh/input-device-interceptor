@@ -7,6 +7,7 @@ pub mod mappings;
 pub mod settings;
 pub mod sidebar;
 pub mod signal_card;
+pub mod sound;
 pub mod stream;
 pub mod touch;
 
@@ -62,6 +63,7 @@ fn workspace(s: &State, t: &Theme, layer: &mut Vec<El>) -> El {
             Section::Stream => stream::build(s, t),
             Section::Mappings => mappings::build(s, t, layer),
             Section::Touch => touch::build(s, t),
+            Section::Sound => sound::build(s, t),
         });
     }
     main
@@ -121,6 +123,26 @@ fn header(s: &State, t: &Theme) -> El {
         )
         .child(spacer())
         .child(pills)
+        .child(hide_button(s, t))
+}
+
+/// Hides the selected device from the sidebar's lists, or brings it back.
+fn hide_button(s: &State, t: &Theme) -> El {
+    let Some(key) = s.selected_device_key() else {
+        return rune::el();
+    };
+    let hidden = s.selection_hidden();
+    rune_kit::IconButton::new(if hidden { &icons::EYE } else { &icons::EYE_OFF })
+        .variant(rune_kit::IconButtonVariant::GhostMuted)
+        .label(if hidden { "Unhide device" } else { "Hide device" })
+        .on_press(move |s: &mut State| {
+            s.set_hidden(key.clone(), !hidden);
+            if !hidden {
+                s.show_hidden = true;
+            }
+        })
+        .build(&t.kit)
+        .key("hide-device")
 }
 
 fn tabs(s: &State, t: &Theme) -> El {
@@ -129,12 +151,16 @@ fn tabs(s: &State, t: &Theme) -> El {
     if s.section_available(Section::Touch) {
         order.push(Section::Touch);
     }
+    if s.section_available(Section::Sound) {
+        order.push(Section::Sound);
+    }
     let labels: Vec<&str> = order
         .iter()
         .map(|sec| match sec {
             Section::Stream => "Stream",
             Section::Mappings => "Mappings",
             Section::Touch => "Touch",
+            Section::Sound => "Sound",
         })
         .collect();
     let selected = order.iter().position(|x| *x == s.section);
