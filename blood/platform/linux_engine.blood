@@ -1,0 +1,380 @@
+/// The Linux input engine. It reads every listed device, tells the window what they send, and runs mappings. To stop
+/// an input it takes the whole device (`EVIOCGRAB`) and passes everything else on through a virtual copy of it. A
+/// blocked touch surface is taken without a copy. The kernel gives devices back when the app ends, however it ends.
+namespace idi.platform
+
+/// How long a virtual copy exists before its device is taken, so the desktop has opened the copy by then.
+pub const TAKE_DELAY_MS: u64 = 400
+/// How often the engine looks for new and removed devices.
+pub const SCAN_INTERVAL_MS: u64 = 1000
+
+pub const NO_READ_ACCESS: str = "The app may not read input devices. Add your user to the \"input\" group (or install the udev rule from the README), then sign in again."
+pub const NO_SEND_ACCESS: str = "The app may not send input. Give your user access to /dev/uinput (see the README), then start the app again."
+
+priv struct OpenDevice {
+    node: str
+    fd: i32
+    id: idi.core.DeviceId
+    node_info: NodeInfo
+    info: idi.core.DeviceInfo
+    reader: PacketReader
+    packet: Vec<RawEvent> = []
+    /// The virtual copy that passes input on, and when it was made.
+    copy: Option<i32> = .None
+    copy_since: u64 = 0
+    taken: bool = false
+    /// Keys whose press was stopped: their repeats and release are stopped too.
+    stopped: Vec<u16> = []
+    /// Events were lost: skip to the end of the packet.
+    dropped: bool = false
+}
+
+pub struct Engine {
+    priv devices: Vec<OpenDevice> = []
+    /// Nodes looked at and left alone, so they aren't opened again and again.
+    priv ignored: Vec<str> = []
+    priv denied: Vec<str> = []
+    priv decoder: idi.core.Decoder = idi.core.Decoder.new()
+    priv mapping: idi.core.MappingEngine
+    priv touch: idi.core.TouchBlockState = idi.core.TouchBlockState {}
+    priv connected: Vec<idi.core.Guid> = []
+    priv next_id: u64 = 1
+    priv last_scan: Option<u64> = .None
+    /// The virtual device that mapping actions come from.
+    priv sender: Option<i32> = .None
+    priv send_failed: bool = false
+    priv reading_problem: bool = false
+    priv sending_problem: bool = false
+    priv wheel_rest: i32 = 0
+    priv last_touch: Option<TouchSnapshot> = .None
+}
+
+pub fn Engine.new(move rules: Vec<idi.core.MappingRule>, enabled: bool, move touch: idi.core.TouchBlockState) -> Engine {
+    let mapping = idi.core.MappingEngine.new(rules)
+    mapping.set_enabled(enabled)
+    Engine { mapping, touch }
+}
+
+pub fn Engine.touch_state(e: Engine) -> idi.core.TouchBlockState { e.touch.clone() }
+
+pub fn Engine.fds(e: Engine) -> Vec<i32> { [d.fd for d in e.devices] }
+
+/// Applies one command. True when the saved touch choices changed. `Stop` is the caller's.
+pub fn Engine.command(mut e: Engine, move c: InputCommand) -> bool {
+    match move c {
+        .SetRules { rules } => { e.mapping.set_rules(rules); false }
+        .SetMappingsEnabled { on } => { e.mapping.set_enabled(on); false }
+        .Connected { containers } => { e.connected = containers; false }
+        .SetReadWhileBlocked { on } => { e.touch.read_while_blocked = on; true }
+        .AllowTouch { device_key } => {
+            e.touch.collections.retain { c => c.device_key != device_key }
+            true
+        }
+        .BlockTouch { device_key, device_name, container } => {
+            let changed = false
+            for d in e.devices {
+                if d.info.container_id != .Some(container) || !is_touch_kind(d.info.kind) { continue }
+                if e.touch.collections.find_index({ c => c.interface_path == d.info.path }).is_some() { continue }
+                e.touch.collections.push(idi.core.BlockedCollection {
+                    device_key: device_key.clone()
+                    device_name: device_name.clone()
+                    interface_path: d.info.path.clone()
+                    instance_id: d.info.path.clone()
+                    container_id: .Some(container)
+                })
+                changed = true
+            }
+            changed
+        }
+        .Stop => false
+    }
+}
+
+/// One turn: find devices, take or give back the ones that need it, read what is waiting. `now_ms` is a steady clock,
+/// `now` the wall clock.
+pub fn Engine.turn(mut e: Engine, now_ms: u64, now: idi.core.EventTime, mut out: Vec<Update>) needs { Evdev } {
+    let due = if e.last_scan is .Some(t) { now_ms >= t + SCAN_INTERVAL_MS } else { true }
+    if due {
+        e.last_scan = .Some(now_ms)
+        e.scan(mut out)
+    }
+    for i in 0..e.devices.len() { e.settle(i, now_ms) }
+    let gone: Vec<i32> = []
+    for i in 0..e.devices.len() { if !e.read_device(i, now, mut out) { gone.push(e.devices[i].fd) } }
+    for fd in gone { e.drop_device(fd, mut out) }
+    e.report_problems(mut out)
+    e.report_touch(mut out)
+}
+
+/// Gives every device back and removes the virtual ones.
+pub fn Engine.close(mut e: Engine) needs { Evdev } {
+    for d in e.devices {
+        if d.taken { let _ = Evdev.grab(d.fd, false) }
+        if d.copy is .Some(c) { Evdev.destroy(c) }
+        Evdev.close(d.fd)
+    }
+    e.devices.clear()
+    if e.sender is .Some(s) { Evdev.destroy(s) }
+    e.sender = .None
+}
+
+priv fn Engine.scan(mut e: Engine, mut out: Vec<Update>) needs { Evdev } {
+    let nodes = Evdev.nodes() ?? []
+    e.ignored.retain { n => nodes.contains(n) }
+    // Permissions can change while the app runs, and a new node starts out unreadable until udev has set them.
+    e.denied.clear()
+    for node in nodes {
+        if e.ignored.contains(node) || e.devices.find_index({ d => d.node == node }).is_some() { continue }
+        match Evdev.open(node) {
+            .Denied => e.denied.push(node.clone())
+            .Unusable => e.ignored.push(node.clone())
+            .Opened { fd, info } => e.add_device(node, fd, info, mut out)
+        }
+    }
+}
+
+priv fn Engine.add_device(mut e: Engine, node: str, fd: i32, move n: NodeInfo, mut out: Vec<Update>) needs { Evdev } {
+    let .Some(kind) = node_kind(n) else {
+        Evdev.close(fd)
+        e.ignored.push(node.clone())
+        return
+    }
+    let info = describe_node(n, kind)
+    let base = info.path.clone()
+    let copy_nr: u64 = 2
+    while e.devices.find_index({ d => d.info.path == info.path }).is_some() {
+        info.path = "$base#$copy_nr"
+        copy_nr += 1
+    }
+    let id = idi.core.DeviceId { raw: e.next_id }
+    e.next_id += 1
+    e.decoder.add_device(id, info.clone(), .None)
+    out.push(.Device { id, info: info.clone() })
+    e.devices.push(OpenDevice { node: node.clone(), fd, id, reader: PacketReader.new(n, kind), node_info: n, info })
+}
+
+priv fn Engine.drop_device(mut e: Engine, fd: i32, mut out: Vec<Update>) needs { Evdev } {
+    let .Some(i) = e.devices.find_index({ d => d.fd == fd }) else { return }
+    if e.devices[i].copy is .Some(c) { Evdev.destroy(c) }
+    let id = e.devices[i].id
+    Evdev.close(fd)
+    e.devices.retain { d => d.fd != fd }
+    e.decoder.remove_device(id)
+    out.push(.DeviceGone { id })
+}
+
+/// What to do with a device: leave it, take it and pass the rest on, or keep it for the app alone.
+@derive(Copy, Eq)
+priv enum Need { Leave, Filter, Hide }
+
+priv fn Engine.need(e: Engine, i: u64) -> Need {
+    let info = e.devices[i].info.clone()
+    if e.touch.collections.find_index({ c => c.interface_path == info.path }).is_some() { return .Hide }
+    if e.mapping.blocks_any(info) { .Filter } else { .Leave }
+}
+
+/// Moves a device towards what it needs. Taking or giving back waits until no key is held: the desktop would never
+/// see that key's release.
+priv fn Engine.settle(mut e: Engine, i: u64, now_ms: u64) needs { Evdev } {
+    let need = e.need(i)
+    let fd = e.devices[i].fd
+    if need == .Leave {
+        if e.devices[i].taken {
+            if Evdev.any_key_down(fd) { return }
+            let _ = Evdev.grab(fd, false)
+            e.devices[i].taken = false
+        }
+        e.remove_copy(i)
+        return
+    }
+    if need == .Hide {
+        if !e.devices[i].taken && !Evdev.any_key_down(fd) { e.devices[i].taken = Evdev.grab(fd, true) }
+        if e.devices[i].taken { e.remove_copy(i) }
+        return
+    }
+    if e.devices[i].copy.is_none() {
+        if e.send_failed { return }
+        let copy = e.devices[i].node_info.clone()
+        copy.name = "$VIRTUAL_PREFIX${copy.name}"
+        // Force feedback, LEDs and sounds stay with the real device.
+        match Evdev.create(copy) {
+            .Some(c) => {
+                e.devices[i].copy = .Some(c)
+                e.devices[i].copy_since = now_ms
+            }
+            .None => { e.send_failed = true; return }
+        }
+    }
+    if !e.devices[i].taken && now_ms >= e.devices[i].copy_since + TAKE_DELAY_MS && !Evdev.any_key_down(fd) {
+        e.devices[i].taken = Evdev.grab(fd, true)
+    }
+}
+
+priv fn Engine.remove_copy(mut e: Engine, i: u64) needs { Evdev } {
+    if e.devices[i].copy is .Some(c) { Evdev.destroy(c) }
+    e.devices[i].copy = .None
+    e.devices[i].stopped.clear()
+}
+
+/// Reads one device. False when it is gone.
+priv fn Engine.read_device(mut e: Engine, i: u64, now: idi.core.EventTime, mut out: Vec<Update>) -> bool needs { Evdev } {
+    let events: Vec<RawEvent> = []
+    let alive = Evdev.read(e.devices[i].fd, mut events)
+    for ev in events {
+        if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
+            e.devices[i].packet.clear()
+            e.devices[i].dropped = true
+            continue
+        }
+        if ev.kind != EV_SYN { e.devices[i].packet.push(ev); continue }
+        if ev.code != 0 { continue }
+        let packet = std.mem.take(mut e.devices[i].packet)
+        if e.devices[i].dropped { e.devices[i].dropped = false; continue }
+        e.packet(i, packet, now, mut out)
+    }
+    alive
+}
+
+priv fn Engine.packet(mut e: Engine, i: u64, packet: Vec<RawEvent>, now: idi.core.EventTime, mut out: Vec<Update>) needs { Evdev } {
+    let hidden = e.need(i) == .Hide
+    if e.devices[i].taken && !hidden { e.pass_on(i, packet) }
+    if hidden && !e.touch.read_while_blocked { return }
+    let id = e.devices[i].id
+    let decoded = idi.core.DecodeOutput {}
+    e.devices[i].reader.decode(mut e.decoder, id, now, packet, mut decoded)
+    let info = e.devices[i].info.clone()
+    for ev in decoded.events {
+        let event = ev.clone()
+        let fired = e.mapping.matching(event, info)
+        if !fired.is_empty() {
+            for r in fired { if r.action() is .Some(a) { e.perform(a) } }
+            let shown = fired.clone()
+            // Until the device is taken the default still runs, so don't claim otherwise.
+            if !e.devices[i].taken { for k in 0..shown.len() { shown[k].block_default = false } }
+            event.apply_fired(shown)
+        }
+        push_event(mut out, event)
+    }
+}
+
+/// Adds an event, folding it into the last one when both are movement of the same device: a mouse reports 1000 times
+/// a second.
+priv fn push_event(mut out: Vec<Update>, move event: idi.core.InputEvent) {
+    if out.len() > 0 {
+        let last = out.len() - 1
+        if out[last] is .Input { event: before } {
+            if before.can_merge(event) {
+                let merged = before.merge_with(event)
+                out[last] = .Input { event: merged }
+                return
+            }
+        }
+    }
+    out.push(.Input { event })
+}
+
+/// Sends a packet of a taken device on, without what a rule stops.
+priv fn Engine.pass_on(mut e: Engine, i: u64, packet: Vec<RawEvent>) needs { Evdev } {
+    let .Some(copy) = e.devices[i].copy else { return }
+    let info = e.devices[i].info.clone()
+    let rest: Vec<RawEvent> = []
+    let real = false
+    let scan: u32 = 0
+    for ev in packet {
+        if ev.kind == EV_MSC && ev.code == MSC_SCAN {
+            scan = ev.value.cast_unsigned()
+            continue
+        }
+        let stop = false
+        if ev.kind == EV_KEY && ev.value != 1 {
+            stop = e.devices[i].stopped.contains(ev.code)
+            if ev.value == 0 { e.devices[i].stopped.retain { c => c != ev.code } }
+        } else if trigger_of(ev, scan) is .Some(trigger) {
+            stop = e.mapping.blocks(info, trigger)
+            if stop && ev.kind == EV_KEY { e.devices[i].stopped.push(ev.code) }
+        }
+        scan = 0
+        if stop { continue }
+        rest.push(ev)
+        real = true
+    }
+    if !real { return }
+    rest.push(RawEvent.sync())
+    if !Evdev.emit(copy, rest) { e.send_failed = true }
+}
+
+/// The abilities of the virtual device that sends mapping actions: every key a rule can press, and a wheel. It needs
+/// axes and a button for the desktop to take its wheel seriously.
+pub fn sender_info() -> NodeInfo {
+    let n = NodeInfo { name: "${VIRTUAL_PREFIX}mappings", bus: 0x06, vendor: 0x4944, product: 0x0001, version: 1 }
+    for k in [EV_KEY, EV_REL] { put_bit(mut n.kinds, k) }
+    for k in sendable_keys() { put_bit(mut n.keys, k) }
+    for k in [BTN_LEFT, 0x111, 0x112] { put_bit(mut n.keys, k) }
+    for r in [REL_X, REL_Y, REL_HWHEEL, REL_WHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES] { put_bit(mut n.rels, r) }
+    n
+}
+
+/// Makes the sending device when a rule could need it, so it is ready before the first press.
+priv fn Engine.ready_sender(mut e: Engine) -> Option<i32> needs { Evdev } {
+    if e.sender.is_none() && !e.send_failed {
+        e.sender = Evdev.create(sender_info())
+        if e.sender.is_none() { e.send_failed = true }
+    }
+    e.sender
+}
+
+priv fn Engine.perform(mut e: Engine, action: idi.core.Action) needs { Evdev } {
+    let .Some(fd) = e.ready_sender() else { return }
+    let events: Vec<RawEvent> = []
+    match action {
+        .Scroll { notches } => {
+            let units = wheel_units(notches)
+            if units == 0 { return }
+            events.push(RawEvent { kind: EV_REL, code: REL_WHEEL_HI_RES, value: units })
+            let total = e.wheel_rest.wrapping_add(units)
+            let whole = total / 120
+            e.wheel_rest = total - whole * 120
+            if whole != 0 { events.push(RawEvent { kind: EV_REL, code: REL_WHEEL, value: whole }) }
+            events.push(RawEvent.sync())
+        }
+        .KeyCombo { modifiers, vk } => {
+            for k in combo_keys(modifiers, vk) {
+                let .Some(code) = vk_to_key(k.vk) else { return }
+                events.push(RawEvent { kind: EV_KEY, code, value: if k.up { 0 } else { 1 } })
+                events.push(RawEvent.sync())
+            }
+        }
+    }
+    if !Evdev.emit(fd, events) { e.send_failed = true }
+}
+
+priv fn Engine.report_problems(mut e: Engine, mut out: Vec<Update>) needs { Evdev } {
+    let runs = e.mapping.rules().find_index({ r => r.enabled }).is_some()
+    if runs { let _ = e.ready_sender() }
+    let reading = e.devices.is_empty() && !e.denied.is_empty()
+    if reading != e.reading_problem {
+        e.reading_problem = reading
+        out.push(.Problem { source: .Reading, text: if reading { .Some(NO_READ_ACCESS) } else { .None } })
+    }
+    if e.send_failed != e.sending_problem {
+        e.sending_problem = e.send_failed
+        out.push(.Problem { source: .Sending, text: if e.send_failed { .Some(NO_SEND_ACCESS) } else { .None } })
+    }
+}
+
+priv fn Engine.report_touch(mut e: Engine, mut out: Vec<Update>) {
+    let snapshot = TouchSnapshot { ready: !e.devices.is_empty(), read_while_blocked: e.touch.read_while_blocked }
+    for c in e.touch.collections {
+        let applied = false
+        for d in e.devices { if d.taken && d.info.path == c.interface_path { applied = true } }
+        let reading = applied && e.touch.read_while_blocked
+        snapshot.collections.push(CollectionStatus {
+            entry: c.clone()
+            applied
+            reader_status: if reading { .Some("The app reads touch for your mappings.") } else { .None }
+        })
+    }
+    if e.last_touch is .Some(last) { if last == snapshot { return } }
+    e.last_touch = .Some(snapshot.clone())
+    out.push(.Touch { snapshot })
+}

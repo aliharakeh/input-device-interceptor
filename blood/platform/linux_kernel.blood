@@ -1,0 +1,207 @@
+/// Linux's input devices: `/dev/input/event*` to read and take over devices, `/dev/uinput` to create virtual ones.
+/// `Evdev` is the whole contact with the kernel, so the engine above it is tested with a fake.
+namespace idi.platform
+
+pub const EV_SYN: u16 = 0x00
+pub const EV_KEY: u16 = 0x01
+pub const EV_REL: u16 = 0x02
+pub const EV_ABS: u16 = 0x03
+pub const EV_MSC: u16 = 0x04
+pub const SYN_DROPPED: u16 = 3
+pub const MSC_SCAN: u16 = 0x04
+
+pub const REL_X: u16 = 0x00
+pub const REL_Y: u16 = 0x01
+pub const REL_HWHEEL: u16 = 0x06
+pub const REL_WHEEL: u16 = 0x08
+pub const REL_WHEEL_HI_RES: u16 = 0x0B
+pub const REL_HWHEEL_HI_RES: u16 = 0x0C
+
+pub const ABS_X: u16 = 0x00
+pub const ABS_Y: u16 = 0x01
+pub const ABS_MT_POSITION_X: u16 = 0x35
+pub const ABS_MT_POSITION_Y: u16 = 0x36
+
+pub const BTN_LEFT: u16 = 0x110
+pub const BTN_TOUCH: u16 = 0x14A
+
+pub const BUS_BLUETOOTH: u16 = 0x05
+pub const BUS_ISA: u16 = 0x10
+pub const BUS_HOST: u16 = 0x19
+
+/// Names of the devices this app creates start with this, so it never reads its own output.
+pub const VIRTUAL_PREFIX: str = "Input Device Interceptor: "
+
+/// `struct input_event` without its time: the app stamps events when it reads them.
+@derive(Copy, Eq, Show)
+pub struct RawEvent { pub kind: u16 = 0, pub code: u16 = 0, pub value: i32 = 0 }
+
+pub fn RawEvent.sync() -> RawEvent { RawEvent {} }
+
+/// `struct input_absinfo` of one axis.
+@derive(Copy, Eq, Show)
+pub struct AbsInfo {
+    pub code: u16 = 0
+    pub min: i32 = 0
+    pub max: i32 = 0
+    pub fuzz: i32 = 0
+    pub flat: i32 = 0
+    pub resolution: i32 = 0
+}
+
+/// Everything the kernel says about a device. The bit sets are byte arrays, bit `n` for code `n`.
+@derive(Eq, Show)
+pub struct NodeInfo {
+    pub name: str = ""
+    /// Where it is plugged in (`usb-0000:00:14.0-2/input1`).
+    pub phys: str = ""
+    /// Its serial number, or the MAC address of a Bluetooth device.
+    pub uniq: str = ""
+    pub bus: u16 = 0
+    pub vendor: u16 = 0
+    pub product: u16 = 0
+    pub version: u16 = 0
+    pub kinds: Vec<u8> = []
+    pub keys: Vec<u8> = []
+    pub rels: Vec<u8> = []
+    pub abs: Vec<u8> = []
+    pub mscs: Vec<u8> = []
+    pub props: Vec<u8> = []
+    pub axes: Vec<AbsInfo> = []
+}
+
+pub fn has_bit(bits: Vec<u8>, n: u16) -> bool {
+    let byte = n.to_u64() / 8
+    byte < bits.len() && (bits[byte] >> (n % 8).to_u8()) & 1 == 1
+}
+
+/// Sets bit `n`, growing the set as needed.
+pub fn put_bit(mut bits: Vec<u8>, n: u16) {
+    let byte = n.to_u64() / 8
+    if byte >= bits.len() { bits.resize_u8(byte + 1, 0) }
+    bits[byte] = bits[byte] | (1u8 << (n % 8).to_u8())
+}
+
+@derive(Eq, Show)
+pub enum OpenResult {
+    Opened { fd: i32, info: NodeInfo }
+    /// The user may not read this device.
+    Denied
+    /// It is gone or not an event device.
+    Unusable
+}
+
+pub shareable service Evdev {
+    /// Names of the event devices (`event3`), or `.None` when they can't be listed.
+    fn nodes() -> Option<Vec<str>>;
+    fn open(node: str) -> OpenResult;
+    fn close(fd: i32);
+    /// Sleeps until one of `fds` can be read or the time is over.
+    fn wait(fds: [i32], timeout_ms: i32);
+    /// Appends what is waiting to be read. False when the device is gone.
+    fn read(fd: i32, mut out: Vec<RawEvent>) -> bool;
+    /// Takes the device for this app alone, or gives it back. The kernel gives it back by itself when the app ends.
+    fn grab(fd: i32, on: bool) -> bool;
+    fn any_key_down(fd: i32) -> bool;
+    /// Creates a virtual device with the abilities in `info`, or fails when `/dev/uinput` can't be used.
+    fn create(info: NodeInfo) -> Option<i32>;
+    fn emit(fd: i32, events: [RawEvent]) -> bool;
+    /// Removes a virtual device and closes it.
+    fn destroy(fd: i32);
+}
+
+@repr(C)
+@derive(Copy)
+pub struct PollItem { fd: i32, events: i16, revents: i16 }
+
+/// The calls `Evdev.Live` needs in shapes `std.os.Libc` doesn't have: an `ioctl` with an integer and a `poll` of any
+/// length.
+pub shareable extern service InputSys {
+    @target(os: "linux")
+    fn ioctl_int(fd: i32, request: u64, ...value: i32) -> i32 fails { std.os.Errno } = "ioctl";
+    @target(os: "linux")
+    fn poll(@ptr mut fds: [PollItem], count: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    @target(os: "linux")
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+// ioctl numbers, from <linux/input.h> and <linux/uinput.h>; they are the same on x86-64 and arm64.
+priv const EVIOCGID: u64 = 0x8008_4502
+priv const EVIOCGNAME: u64 = 0x8080_4506
+priv const EVIOCGPHYS: u64 = 0x8080_4507
+priv const EVIOCGUNIQ: u64 = 0x8080_4508
+priv const EVIOCGPROP: u64 = 0x8004_4509
+priv const EVIOCGKEY: u64 = 0x8060_4518
+priv const EVIOCGABS: u64 = 0x8018_4540
+priv const EVIOCGRAB: u64 = 0x4004_4590
+priv const UI_DEV_CREATE: u64 = 0x5501
+priv const UI_DEV_DESTROY: u64 = 0x5502
+priv const UI_DEV_SETUP: u64 = 0x405C_5503
+priv const UI_ABS_SETUP: u64 = 0x401C_5504
+priv const UI_SET_EVBIT: u64 = 0x4004_5564
+priv const UI_SET_KEYBIT: u64 = 0x4004_5565
+priv const UI_SET_RELBIT: u64 = 0x4004_5566
+priv const UI_SET_ABSBIT: u64 = 0x4004_5567
+priv const UI_SET_MSCBIT: u64 = 0x4004_5568
+priv const UI_SET_PROPBIT: u64 = 0x4004_556E
+
+priv const O_RDONLY_NONBLOCK_CLOEXEC: i32 = 0x8_0800
+priv const O_WRONLY_NONBLOCK_CLOEXEC: i32 = 0x8_0801
+priv const KEY_BYTES: u64 = 96
+priv const EVENT_BYTES: u64 = 24
+priv const INPUT_DIR: str = "/dev/input"
+
+/// `EVIOCGBIT(kind, len)`: the codes of one event kind.
+priv fn bits_request(kind: u16, len: u64) -> u64 { 0x8000_4520 + (len << 16) + kind.to_u64() }
+
+/// Splits what `read` returned into events; a cut-off tail is dropped.
+pub fn parse_events(bytes: [u8], mut out: Vec<RawEvent>) {
+    let at: u64 = 0
+    while at + EVENT_BYTES <= bytes.len() {
+        out.push(RawEvent {
+            kind: std.bytes.load_u16_le(bytes, at + 16)
+            code: std.bytes.load_u16_le(bytes, at + 18)
+            value: std.bytes.load_u32_le(bytes, at + 20).cast_signed()
+        })
+        at += EVENT_BYTES
+    }
+}
+
+/// The bytes `write` takes for `events`; the kernel stamps the time.
+pub fn event_bytes(events: [RawEvent]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for e in events {
+        for _ in 0..16u64 { out.push(0) }
+        push_u16(mut out, e.kind)
+        push_u16(mut out, e.code)
+        push_i32(mut out, e.value)
+    }
+    out
+}
+
+priv fn push_u16(mut out: Vec<u8>, x: u16) { out.push((x & 0xFF).to_u8()); out.push((x >> 8).to_u8()) }
+
+priv fn push_i32(mut out: Vec<u8>, x: i32) {
+    let u = x.cast_unsigned()
+    push_u16(mut out, (u & 0xFFFF).to_u16())
+    push_u16(mut out, (u >> 16).to_u16())
+}
+
+/// `struct uinput_setup`: identity, name and no force feedback.
+pub fn setup_bytes(info: NodeInfo) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in [info.bus, info.vendor, info.product, info.version] { push_u16(mut out, x) }
+    let name = std.bytes.of_str(info.name)
+    for i in 0..80u64 { out.push(if i < 79 && i < name.len() { name[i] } else { 0 }) }
+    push_i32(mut out, 0)
+    out
+}
+
+/// `struct uinput_abs_setup`: one axis and its range.
+pub fn abs_setup_bytes(a: AbsInfo) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_u16(mut out, a.code)
+    push_u16(mut out, 0)
+    for x in [0i32, a.min, a.max, a.fuzz, a.flat, a.resolution] { push_i32(mut out, x) }
+    out
+}

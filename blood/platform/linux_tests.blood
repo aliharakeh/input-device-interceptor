@@ -1,0 +1,374 @@
+/// The Linux engine against a fake kernel.
+namespace idi.platform.linux_tests
+
+priv struct FakeNode { name: str, info: idi.platform.NodeInfo, denied: bool = false, queue: Vec<idi.platform.RawEvent> = [] }
+
+priv struct Fake {
+    nodes: Vec<FakeNode> = []
+    /// Every call that changes something, and everything sent.
+    log: Vec<str> = []
+    created: i32 = 0
+    no_uinput: bool = false
+    key_down: bool = false
+}
+
+priv service Control {
+    fn plug(name: str, info: idi.platform.NodeInfo);
+    fn unplug(name: str);
+    fn deny(name: str, denied: bool);
+    fn feed(name: str, events: Vec<idi.platform.RawEvent>);
+    fn no_uinput();
+    fn hold_key(down: bool);
+    /// The log since the last call.
+    fn log() -> Vec<str>;
+}
+
+priv layer FakeKernel(): idi.platform.Evdev, Control {
+    let state: std.sync.Shared<std.sync.Mutex<Fake>> = std.sync.Shared.new_mutex<Fake>(Fake {})
+    fn nodes() -> Option<Vec<str>> {
+        std.sync.Shared.with_mutex<Fake, Option<Vec<str>>>(state, |mut s: Fake| -> Option<Vec<str>> {
+            .Some([n.name.clone() for n in s.nodes])
+        })
+    }
+    /// The descriptor of node `i` is `100 + i`; virtual devices count up from 1.
+    fn open(node: str) -> idi.platform.OpenResult {
+        std.sync.Shared.with_mutex<Fake, idi.platform.OpenResult>(state, |mut s: Fake| -> idi.platform.OpenResult {
+            for i in 0..s.nodes.len() {
+                if s.nodes[i].name != node { continue }
+                if s.nodes[i].denied { return .Denied }
+                return .Opened { fd: 100 + i.to_i32(), info: s.nodes[i].info.clone() }
+            }
+            .Unusable
+        })
+    }
+    fn close(fd: i32) { note(state, "close $fd") }
+    fn wait(_fds: [i32], _timeout_ms: i32) {}
+    fn read(fd: i32, mut out: Vec<idi.platform.RawEvent>) -> bool {
+        let got = std.sync.Shared.with_mutex<Fake, Option<Vec<idi.platform.RawEvent>>>(
+            state, |mut s: Fake| -> Option<Vec<idi.platform.RawEvent>> {
+                let i = (fd - 100).to_u64()
+                if i >= s.nodes.len() || s.nodes[i].name.is_empty() { return .None }
+                .Some(std.mem.take(mut s.nodes[i].queue))
+            },
+        )
+        let .Some(events) = got else { return false }
+        for e in events { out.push(e) }
+        true
+    }
+    fn grab(fd: i32, on: bool) -> bool { note(state, "grab $fd $on"); true }
+    fn any_key_down(_fd: i32) -> bool {
+        std.sync.Shared.with_mutex<Fake, bool>(state, |mut s: Fake| -> bool { s.key_down })
+    }
+    fn create(info: idi.platform.NodeInfo) -> Option<i32> {
+        std.sync.Shared.with_mutex<Fake, Option<i32>>(state, |mut s: Fake| -> Option<i32> {
+            if s.no_uinput { return .None }
+            s.created += 1
+            s.log.push("create ${s.created} ${info.name}")
+            .Some(s.created)
+        })
+    }
+    fn emit(fd: i32, events: [idi.platform.RawEvent]) -> bool {
+        note(state, "emit $fd ${std.text.join(["${e.kind}:${e.code}=${e.value}" for e in events], " ")}")
+        true
+    }
+    fn destroy(fd: i32) { note(state, "destroy $fd") }
+
+    fn plug(name: str, info: idi.platform.NodeInfo) {
+        std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| {
+            s.nodes.push(FakeNode { name: name.clone(), info: info.clone() })
+        })
+    }
+    fn unplug(name: str) {
+        std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| {
+            for i in 0..s.nodes.len() { if s.nodes[i].name == name { s.nodes[i].name = "" } }
+        })
+    }
+    fn deny(name: str, denied: bool) {
+        std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| {
+            for i in 0..s.nodes.len() { if s.nodes[i].name == name { s.nodes[i].denied = denied } }
+        })
+    }
+    fn feed(name: str, events: Vec<idi.platform.RawEvent>) {
+        std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| {
+            for i in 0..s.nodes.len() {
+                if s.nodes[i].name == name { for e in events { s.nodes[i].queue.push(e) } }
+            }
+        })
+    }
+    fn no_uinput() { std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| { s.no_uinput = true }) }
+    fn hold_key(down: bool) { std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| { s.key_down = down }) }
+    fn log() -> Vec<str> {
+        std.sync.Shared.with_mutex<Fake, Vec<str>>(state, |mut s: Fake| -> Vec<str> { std.mem.take(mut s.log) })
+    }
+}
+
+priv fn note(state: std.sync.Shared<std.sync.Mutex<Fake>>, line: str) {
+    std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| { s.log.push(line.clone()) })
+}
+
+// ---------------------------------------------------------------------------------------------- devices
+
+priv const RING_MAC: str = "aa:bb:cc:dd:ee:0f"
+
+priv fn node(name: str, keys: Vec<u16>, rels: Vec<u16>) -> idi.platform.NodeInfo {
+    let n = idi.platform.NodeInfo { name: name.clone(), bus: 5, vendor: 0x1EA7, product: 0x0064, uniq: RING_MAC }
+    for k in keys { idi.platform.put_bit(mut n.keys, k) }
+    for r in rels { idi.platform.put_bit(mut n.rels, r) }
+    n
+}
+
+priv fn media() -> idi.platform.NodeInfo { node("Smart Ring Consumer Control", [113, 114, 115, 164], []) }
+priv fn mouse() -> idi.platform.NodeInfo { node("Smart Ring Mouse", [0x110, 0x111], [0, 1, 8]) }
+
+priv fn touch() -> idi.platform.NodeInfo {
+    let n = node("Smart Ring", [idi.platform.BTN_TOUCH], [])
+    idi.platform.put_bit(mut n.props, 1)
+    idi.platform.put_bit(mut n.abs, 0)
+    idi.platform.put_bit(mut n.abs, 1)
+    n.axes.push(idi.platform.AbsInfo { code: 0, max: 1000 })
+    n.axes.push(idi.platform.AbsInfo { code: 1, max: 1000 })
+    n
+}
+
+priv fn ev(kind: u16, code: u16, value: i32) -> idi.platform.RawEvent { idi.platform.RawEvent { kind, code, value } }
+
+/// Volume Up as a HID device reports it: the usage, the key, the end of the packet.
+priv fn volume_up(value: i32) -> Vec<idi.platform.RawEvent> { [ev(4, 4, 0x000C_00E9), ev(1, 115, value), ev(0, 0, 0)] }
+
+priv fn ring() -> idi.core.Guid { idi.platform.container_of_address(RING_MAC) ?? idi.core.Guid.nil() }
+
+priv fn rule(trigger: str, block: bool) -> idi.core.MappingRule {
+    idi.core.MappingRule {
+        id: idi.core.Guid { hi: 1, lo: 2 }
+        device_key: idi.core.device_key_bt(ring())
+        trigger_id: trigger.clone()
+        block_default: block
+    }
+}
+
+priv fn turn(mut e: idi.platform.Engine, at_ms: u64) -> Vec<idi.platform.Update> needs { idi.platform.Evdev } {
+    let out: Vec<idi.platform.Update> = []
+    e.turn(at_ms, idi.core.EventTime {}, mut out)
+    out
+}
+
+priv fn events(updates: Vec<idi.platform.Update>) -> Vec<idi.core.InputEvent> {
+    let out: Vec<idi.core.InputEvent> = []
+    for u in updates { if u is .Input { event } { out.push(event.clone()) } }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------- tests
+
+test "kinds, names and containers" {
+    assert idi.platform.node_kind(media()) == .Some("Consumer Control (media keys)")
+    assert idi.platform.node_kind(mouse()) == .Some("Mouse")
+    assert idi.platform.node_kind(touch()) == .Some("Touch Screen")
+    assert idi.platform.node_kind(node("Pad", [idi.platform.BTN_TOUCH, 0x145], [])) == .Some("Touch Pad")
+    assert idi.platform.node_kind(node("Board", [1, 16, 57, 115], [])) == .Some("Keyboard")
+    assert idi.platform.node_kind(node("Pad", [0x130], [])) == .Some("Gamepad")
+    let power = node("Power Button", [116], [])
+    power.bus = idi.platform.BUS_HOST
+    assert idi.platform.node_kind(power).is_none()
+    assert idi.platform.node_kind(node("Input Device Interceptor: Smart Ring Mouse", [0x110], [0])).is_none()
+
+    let d = idi.platform.describe_node(media(), "Consumer Control (media keys)")
+    assert d.name == "Smart Ring" && d.is_bluetooth && !d.name_is_fallback
+    assert d.vid_pid == .Some("1EA7:0064")
+    assert d.container_id == idi.platform.container_of_address("AA_BB_CC_DD_EE_0F")
+    assert idi.platform.container_of_address("").is_none()
+    assert idi.platform.container_of_address("aa:bb:cc:dd:ee:zz").is_none()
+    assert idi.platform.container_of_address("AA:BB:CC:DD:EE:0F") != idi.platform.container_of_address("AA:BB:CC:DD:EE:0E")
+}
+
+test "every virtual key has one code and comes back" {
+    for vk in [0x41u16, 0x30, 0x70, 0x87, 0xAF, 0xB3, 0x0D, 0x5B, 0x11, 0x2C, 0xA6] {
+        let code = idi.platform.vk_to_key(vk) ?? 0
+        std.test.assert_eq("vk $vk", idi.platform.key_to_vk(code) ?? 0, vk)
+    }
+    for k in idi.core.shortcut_keys() { std.test.assert_eq(k.name, idi.platform.vk_to_key(k.vk).is_some(), true) }
+    assert idi.platform.vk_to_key(0x03).is_none()
+}
+
+test "event bytes are struct input_event" {
+    let sent = [ev(1, 0x110, 1), ev(2, 8, -1)]
+    let bytes = idi.platform.event_bytes(sent)
+    assert bytes.len() == 48
+    let back: Vec<idi.platform.RawEvent> = []
+    idi.platform.parse_events(bytes[..47], mut back)
+    assert back == [sent[0]]
+    idi.platform.parse_events(bytes[24..], mut back)
+    assert back == sent
+    assert idi.platform.setup_bytes(mouse()).len() == 92
+    let abs = idi.platform.abs_setup_bytes(idi.platform.AbsInfo { code: 1, min: -1, max: 258 })
+    assert abs.len() == 28 && abs[0] == 1 && abs[8] == 0xFF && abs[12] == 2 && abs[13] == 1
+}
+
+test "devices come, send and go" {
+    provide { FakeKernel() } {
+        let e = idi.platform.Engine.new([], true, idi.core.TouchBlockState {})
+        Control.plug("event0", media())
+        Control.plug("event1", mouse())
+        let first = turn(mut e, 0)
+        assert first.len() == 3 // two devices and the touch snapshot
+        assert e.fds() == [100, 101]
+        Control.feed("event0", volume_up(1))
+        Control.feed("event0", volume_up(2))
+        Control.feed("event0", volume_up(0))
+        let got = events(turn(mut e, 10))
+        assert got.len() == 2
+        assert got[0].trigger_id == .Some("hid:000C:00E9") && got[0].is_applied && got[0].name == "Volume Up"
+        assert got[1].is_minor && got[1].action == "Released"
+
+        // Movement in one read becomes one event.
+        for _ in 0..5 { Control.feed("event1", [ev(2, 0, 2), ev(2, 1, -1), ev(0, 0, 0)]) }
+        Control.feed("event1", [ev(1, 0x110, 1), ev(0, 0, 0)])
+        Control.feed("event1", [ev(1, 0x110, 0), ev(0, 0, 0)])
+        Control.feed("event1", [ev(2, 8, -1), ev(2, 11, -120), ev(0, 0, 0)])
+        let moves = events(turn(mut e, 20))
+        assert moves[0].is_movement && moves[0].dx == 10 && moves[0].dy == -5 && moves[0].reports == 5
+        assert moves[1].trigger_id == .Some("mouse:0001")
+        assert moves[3].trigger_id == .Some("wheel:down")
+        assert moves.len() == 4
+
+        Control.unplug("event0")
+        assert turn(mut e, 30) == [idi.platform.Update.DeviceGone { id: idi.core.DeviceId { raw: 1 } }]
+        assert Control.log() == ["close 100"]
+        e.close()
+    }
+}
+
+test "a rule sends its action and leaves the device alone" {
+    provide { FakeKernel() } {
+        let e = idi.platform.Engine.new([rule("hid:000C:00E9", false)], true, idi.core.TouchBlockState {})
+        Control.plug("event0", media())
+        let _ = turn(mut e, 0)
+        assert Control.log() == ["create 1 Input Device Interceptor: mappings"]
+        Control.feed("event0", volume_up(1))
+        let got = events(turn(mut e, 10))
+        assert got[0].behavior.starts_with("Mapped to Scroll down 3; Windows default still runs")
+        assert Control.log() == ["emit 1 2:11=-360 2:8=-3 0:0=0"]
+
+        let half = rule("hid:000C:00E9", false)
+        half.scroll_amount = 0.5
+        half.operation = .ScrollUp
+        let keys = rule("hid:000C:00E9", false)
+        keys.operation = .Keyboard
+        keys.modifiers = idi.core.Modifiers { ctrl: true }
+        keys.key_vk = 0x43
+        let _ = e.command(.SetRules { rules: [half, keys] })
+        Control.feed("event0", volume_up(0))
+        Control.feed("event0", volume_up(1))
+        let _ = turn(mut e, 20)
+        assert Control.log() == [
+            "emit 1 2:11=60 0:0=0",
+            "emit 1 1:29=1 0:0=0 1:46=1 0:0=0 1:46=0 0:0=0 1:29=0 0:0=0",
+        ]
+        let _ = e.command(.SetMappingsEnabled { on: false })
+        Control.feed("event0", volume_up(0))
+        Control.feed("event0", volume_up(1))
+        let _ = turn(mut e, 30)
+        assert Control.log().is_empty()
+    }
+}
+
+test "blocking takes the device and passes the rest on" {
+    provide { FakeKernel() } {
+        let e = idi.platform.Engine.new([rule("hid:000C:00E9", true)], true, idi.core.TouchBlockState {})
+        Control.plug("event0", media())
+        let _ = turn(mut e, 0)
+        assert Control.log() == [
+            "create 1 Input Device Interceptor: Smart Ring Consumer Control",
+            "create 2 Input Device Interceptor: mappings",
+        ]
+        let _ = turn(mut e, 100)
+        assert Control.log().is_empty() // the desktop needs time to open the copy
+        Control.hold_key(true)
+        let _ = turn(mut e, 500)
+        assert Control.log().is_empty() // a key is held: wait
+        Control.hold_key(false)
+        let _ = turn(mut e, 510)
+        assert Control.log() == ["grab 100 true"]
+
+        Control.feed("event0", volume_up(1))
+        Control.feed("event0", volume_up(2))
+        Control.feed("event0", volume_up(0))
+        let got = events(turn(mut e, 520))
+        assert got[0].behavior.starts_with("Mapped to Scroll down 3; Windows default blocked")
+        assert Control.log() == ["emit 2 2:11=-360 2:8=-3 0:0=0"] // nothing reached the copy
+
+        Control.feed("event0", [ev(4, 4, 0x000C_00EA), ev(1, 114, 1), ev(0, 0, 0)])
+        let _ = turn(mut e, 530)
+        assert Control.log() == ["emit 1 1:114=1 0:0=0"] // Volume Down has no rule
+
+        let _ = e.command(.SetRules { rules: [] })
+        let _ = turn(mut e, 540)
+        assert Control.log() == ["grab 100 false", "destroy 1"]
+        e.close()
+        assert Control.log() == ["close 100", "destroy 2"]
+    }
+}
+
+test "blocked touch is kept from the desktop and still read" {
+    provide { FakeKernel() } {
+        let e = idi.platform.Engine.new([], true, idi.core.TouchBlockState {})
+        Control.plug("event0", touch())
+        let _ = turn(mut e, 0)
+        let key = idi.core.device_key_bt(ring())
+        assert e.command(.BlockTouch { device_key: key.clone(), device_name: "Smart Ring", container: ring() })
+        assert !e.command(.BlockTouch { device_key: key.clone(), device_name: "Smart Ring", container: ring() })
+        assert e.touch_state().collections.len() == 1
+        let after = turn(mut e, 10)
+        assert Control.log() == ["grab 100 true"]
+        let bt = idi.core.BluetoothDevice { container_id: ring(), name: "Smart Ring", is_connected: true }
+        for u in after {
+            if u is .Touch { snapshot } {
+                let .Some(p) = snapshot.panel(bt, 1, .Linux) else { assert false; return }
+                assert p.action == .Allow && p.status.starts_with("Blocked while this app runs.")
+            }
+        }
+        let swipe: Vec<idi.platform.RawEvent> = [
+            ev(3, 0, 500), ev(3, 1, 800), ev(1, 0x14A, 1), ev(0, 0, 0),
+            ev(3, 1, 300), ev(0, 0, 0),
+            ev(1, 0x14A, 0), ev(0, 0, 0),
+        ]
+        Control.feed("event0", swipe)
+        let got = events(turn(mut e, 20))
+        assert got[got.len() - 1].trigger_id == .Some("touch:up")
+        assert e.command(.SetReadWhileBlocked { on: false })
+        Control.feed("event0", swipe)
+        assert events(turn(mut e, 30)).is_empty()
+        assert e.command(.AllowTouch { device_key: key })
+        let _ = turn(mut e, 40)
+        assert Control.log() == ["grab 100 false"]
+    }
+}
+
+test "missing permissions are explained once and noticed when fixed" {
+    provide { FakeKernel() } {
+        let e = idi.platform.Engine.new([rule("hid:000C:00E9", true)], true, idi.core.TouchBlockState {})
+        Control.plug("event0", media())
+        Control.deny("event0", true)
+        Control.no_uinput()
+        let first = turn(mut e, 0)
+        assert first.contains(.Problem { source: .Reading, text: .Some(idi.platform.NO_READ_ACCESS) })
+        assert first.contains(.Problem { source: .Sending, text: .Some(idi.platform.NO_SEND_ACCESS) })
+        assert turn(mut e, 1000).is_empty()
+        Control.deny("event0", false)
+        assert turn(mut e, 2000).contains(.Problem { source: .Reading, text: .None })
+        let _ = turn(mut e, 3000)
+        assert !Control.log().contains("grab 100 true") // taking it would cut its input off
+    }
+}
+
+test "lost events end with the packet" {
+    provide { FakeKernel() } {
+        let e = idi.platform.Engine.new([], true, idi.core.TouchBlockState {})
+        Control.plug("event0", media())
+        let _ = turn(mut e, 0)
+        Control.feed("event0", [ev(1, 115, 1), ev(0, 3, 0), ev(1, 114, 1), ev(0, 0, 0)])
+        assert events(turn(mut e, 10)).is_empty()
+        Control.feed("event0", volume_up(1))
+        assert events(turn(mut e, 20)).len() == 1
+    }
+}

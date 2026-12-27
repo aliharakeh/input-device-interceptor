@@ -1,0 +1,14 @@
+/// `idi.platform`: everything that talks to the operating system. Files named `linux_*` and `windows_*` belong to
+/// one OS; the rest is shared. The kernel, the Win32 shim and external programs sit behind services, so the logic is
+/// tested with fakes on any machine.
+Package {
+    name: "idi.platform"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Random, .Clock, .Process]
+    ffi: Ffi {
+        symbols: ["open", "close", "read", "write", "poll", "ioctl", "flock"]
+    }
+    deps: [
+        Dep { name: "idi.core", source: .Path { path: "../core" }, caps: [.Env, .Fs, .Random] }
+    ]
+}

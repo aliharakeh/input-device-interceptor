@@ -1,0 +1,147 @@
+/// The real `Evdev`. Every call failure becomes a plain answer: a device can vanish at any moment.
+namespace idi.platform
+
+pub layer Evdev.Live: Evdev needs { std.os.Libc, InputSys, std.sys.Fs } {
+    fn nodes() -> Option<Vec<str>> {
+        if (try std.sys.Fs.list(INPUT_DIR)) is .Ok(entries) {
+            let out: Vec<str> = []
+            for e in entries { if e.name.starts_with("event") { out.push(e.name.clone()) } }
+            .Some(out)
+        } else { .None }
+    }
+
+    fn open(node: str) -> OpenResult {
+        match (try std.os.Libc.open(std.path.join(INPUT_DIR, node), O_RDONLY_NONBLOCK_CLOEXEC, 0)) {
+            .Ok(fd) => .Opened { fd, info: node_info(fd) }
+            .Err(e) => if e.code == std.os.EACCES || e.code == std.os.EPERM { .Denied } else { .Unusable }
+        }
+    }
+
+    fn close(fd: i32) { close_fd(fd) }
+
+    fn wait(fds: [i32], timeout_ms: i32) {
+        let items = [PollItem { fd: f, events: std.os.POLLIN, revents: 0 } for f in fds]
+        // An interrupted wait only means reading earlier than needed.
+        let count = std.ffi.CNfds.from_u64(items.len())
+        if (try InputSys.poll(mut items.view_of_mut(), count, timeout_ms)) is .Err(_) {}
+    }
+
+    fn read(fd: i32, mut out: Vec<RawEvent>) -> bool {
+        let buf = [0u8; 1536]
+        loop {
+            match (try std.os.Libc.read(fd, mut buf)) {
+                .Ok(n) => {
+                    if n <= 0 { return false }
+                    parse_events(buf[..n.to_u64()], mut out)
+                    if n.to_u64() < buf.len() { return true }
+                }
+                .Err(e) => return e.code == std.os.EAGAIN || e.code == std.os.EINTR
+            }
+        }
+    }
+
+    fn grab(fd: i32, on: bool) -> bool { set_int(fd, EVIOCGRAB, if on { 1 } else { 0 }) }
+
+    fn any_key_down(fd: i32) -> bool {
+        for b in get_bytes(fd, EVIOCGKEY, KEY_BYTES) { if b != 0 { return true } }
+        false
+    }
+
+    fn create(info: NodeInfo) -> Option<i32> {
+        let fd = match (try std.os.Libc.open("/dev/uinput", O_WRONLY_NONBLOCK_CLOEXEC, 0)) {
+            .Ok(f) => f
+            .Err(_) => return .None
+        }
+        let ok = true
+        for k in [EV_KEY, EV_REL, EV_ABS, EV_MSC] {
+            if has_bit(info.kinds, k) { ok = set_int(fd, UI_SET_EVBIT, k.to_i32()) && ok }
+        }
+        ok = set_all(fd, UI_SET_KEYBIT, info.keys) && ok
+        ok = set_all(fd, UI_SET_RELBIT, info.rels) && ok
+        ok = set_all(fd, UI_SET_ABSBIT, info.abs) && ok
+        ok = set_all(fd, UI_SET_MSCBIT, info.mscs) && ok
+        ok = set_all(fd, UI_SET_PROPBIT, info.props) && ok
+        for a in info.axes { ok = put_bytes(fd, UI_ABS_SETUP, abs_setup_bytes(a)) && ok }
+        ok = ok && put_bytes(fd, UI_DEV_SETUP, setup_bytes(info)) && set_int(fd, UI_DEV_CREATE, 0)
+        if ok { return .Some(fd) }
+        close_fd(fd)
+        .None
+    }
+
+    fn emit(fd: i32, events: [RawEvent]) -> bool {
+        let bytes = event_bytes(events)
+        (try std.os.Libc.write(fd, bytes)) is .Ok(_)
+    }
+
+    fn destroy(fd: i32) {
+        let _ = set_int(fd, UI_DEV_DESTROY, 0)
+        close_fd(fd)
+    }
+}
+
+priv fn close_fd(fd: i32) needs { InputSys } {
+    if (try InputSys.close(fd)) is .Err(_) {}
+}
+
+priv fn set_int(fd: i32, request: u64, value: i32) -> bool needs { InputSys } {
+    (try InputSys.ioctl_int(fd, request, value)) is .Ok(_)
+}
+
+priv fn set_all(fd: i32, request: u64, bits: Vec<u8>) -> bool needs { InputSys } {
+    let ok = true
+    for n in 0..(bits.len() * 8) {
+        if has_bit(bits, n.to_u16()) { ok = set_int(fd, request, n.to_i32()) && ok }
+    }
+    ok
+}
+
+priv fn put_bytes(fd: i32, request: u64, bytes: Vec<u8>) -> bool needs { std.os.Libc } {
+    let value = std.os.SockValue { bytes: [0; 128] }
+    for i in 0..bytes.len() { value.bytes[i] = bytes[i] }
+    (try std.os.Libc.ioctl(fd, request, mut value)) is .Ok(_)
+}
+
+/// The first `len` bytes an `ioctl` answers; empty when it fails.
+priv fn get_bytes(fd: i32, request: u64, len: u64) -> Vec<u8> needs { std.os.Libc } {
+    let value = std.os.SockValue { bytes: [0; 128] }
+    if (try std.os.Libc.ioctl(fd, request, mut value)) is .Ok(_) { value.bytes[..len].to_vec() } else { [] }
+}
+
+priv fn get_text(fd: i32, request: u64) -> str needs { std.os.Libc } {
+    let bytes = get_bytes(fd, request, 128)
+    let end = bytes.find_index({ b => b == 0 }) ?? bytes.len()
+    std.text.from_utf8_lossy(bytes[..end])
+}
+
+priv fn node_info(fd: i32) -> NodeInfo needs { std.os.Libc } {
+    let id = get_bytes(fd, EVIOCGID, 8)
+    if id.len() < 8 { id.resize_u8(8, 0) }
+    let info = NodeInfo {
+        name: get_text(fd, EVIOCGNAME)
+        phys: get_text(fd, EVIOCGPHYS)
+        uniq: get_text(fd, EVIOCGUNIQ)
+        bus: std.bytes.load_u16_le(id, 0)
+        vendor: std.bytes.load_u16_le(id, 2)
+        product: std.bytes.load_u16_le(id, 4)
+        version: std.bytes.load_u16_le(id, 6)
+        kinds: get_bytes(fd, bits_request(0, 4), 4)
+        keys: get_bytes(fd, bits_request(EV_KEY, KEY_BYTES), KEY_BYTES)
+        rels: get_bytes(fd, bits_request(EV_REL, 2), 2)
+        abs: get_bytes(fd, bits_request(EV_ABS, 8), 8)
+        mscs: get_bytes(fd, bits_request(EV_MSC, 1), 1)
+        props: get_bytes(fd, EVIOCGPROP, 4)
+    }
+    for code in 0..64u16 {
+        if !has_bit(info.abs, code) { continue }
+        let a = get_bytes(fd, EVIOCGABS + code.to_u64(), 24)
+        if a.len() < 24 { continue }
+        info.axes.push(AbsInfo {
+                code
+                min: abs_field(a, 4), max: abs_field(a, 8), fuzz: abs_field(a, 12)
+                flat: abs_field(a, 16), resolution: abs_field(a, 20)
+        })
+    }
+    info
+}
+
+priv fn abs_field(a: Vec<u8>, at: u64) -> i32 { std.bytes.load_u32_le(a, at).cast_signed() }

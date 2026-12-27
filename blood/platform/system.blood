@@ -1,0 +1,114 @@
+/// The slow lookups, off the input thread: paired Bluetooth devices, audio outputs and their volume. Each OS answers
+/// `Radio` and `AudioOutputs` its own way.
+namespace idi.platform
+
+/// Paired Bluetooth devices.
+pub shareable service Radio {
+    /// `.Err` carries what to tell the user.
+    fn paired() -> Result<Vec<idi.core.BluetoothDevice>, str>;
+}
+
+pub shareable service AudioOutputs {
+    /// Outputs that belong to a device with a container.
+    fn list() -> Result<Vec<AudioEndpoint>, str>;
+    /// Sets the volume of one output, 0 to 1.
+    fn set_volume(id: str, level: f32) -> bool;
+}
+
+/// Things the app asks of the desktop, from the window's thread.
+pub service Desktop {
+    /// Whether the app starts when the user signs in.
+    fn autostart() -> bool;
+    fn set_autostart(on: bool) -> bool;
+    fn open_url(url: str) -> bool;
+}
+
+pub const BLUETOOTH_INTERVAL_MS: u64 = 3000
+pub const AUDIO_INTERVAL_MS: u64 = 1500
+/// How long a waiting volume change keeps trying: an output appears a few seconds after its device connects.
+pub const APPLY_WAIT_MS: u64 = 20_000
+
+@derive(Copy)
+priv struct PendingVolume { container: idi.core.Guid, level: f32, deadline: u64 }
+
+pub struct SystemWorker {
+    priv next_bluetooth: u64 = 0
+    priv next_audio: u64 = 0
+    priv devices: Option<Vec<idi.core.BluetoothDevice>> = .None
+    priv endpoints: Option<Vec<AudioEndpoint>> = .None
+    priv pending: Vec<PendingVolume> = []
+    priv bluetooth_problem: Option<str> = .None
+    priv audio_problem: Option<str> = .None
+}
+
+pub fn SystemWorker.new() -> SystemWorker { SystemWorker {} }
+
+/// Applies one command; `Stop` is the caller's.
+pub fn SystemWorker.command(mut w: SystemWorker, c: SystemCommand, now_ms: u64) {
+    match c {
+        .RefreshBluetooth => w.next_bluetooth = now_ms
+        .ApplyVolume { container, level, wait } => {
+            w.pending.retain { p => p.container != container }
+            let deadline = if wait { now_ms + APPLY_WAIT_MS } else { now_ms }
+            w.pending.push(PendingVolume { container, level, deadline })
+        }
+        .Stop => {}
+    }
+}
+
+/// Looks up what is due and reports what changed.
+pub fn SystemWorker.turn(mut w: SystemWorker, now_ms: u64, mut out: Vec<Update>) needs { Radio, AudioOutputs } {
+    if now_ms >= w.next_bluetooth {
+        w.next_bluetooth = now_ms + BLUETOOTH_INTERVAL_MS
+        match Radio.paired() {
+            .Ok(devices) => {
+                w.bluetooth_problem = problem(.Bluetooth, w.bluetooth_problem, .None, mut out)
+                if w.devices != .Some(devices.clone()) {
+                    w.devices = .Some(devices.clone())
+                    out.push(.Bluetooth { devices })
+                }
+            }
+            .Err(text) => w.bluetooth_problem = problem(.Bluetooth, w.bluetooth_problem, .Some(text), mut out)
+        }
+    }
+    let setting = !w.pending.is_empty()
+    if now_ms < w.next_audio && !setting { return }
+    w.next_audio = now_ms + AUDIO_INTERVAL_MS
+    match AudioOutputs.list() {
+        .Ok(endpoints) => {
+            w.audio_problem = problem(.Audio, w.audio_problem, .None, mut out)
+            let shown = endpoints
+            w.set_volumes(mut shown, now_ms)
+            if w.endpoints != .Some(shown.clone()) {
+                w.endpoints = .Some(shown.clone())
+                out.push(.Audio { endpoints: shown })
+            }
+        }
+        .Err(text) => {
+            w.pending.retain { p => now_ms < p.deadline }
+            w.audio_problem = problem(.Audio, w.audio_problem, .Some(text), mut out)
+        }
+    }
+}
+
+priv fn SystemWorker.set_volumes(mut w: SystemWorker, mut endpoints: Vec<AudioEndpoint>, now_ms: u64) needs { AudioOutputs } {
+    let waiting: Vec<PendingVolume> = []
+    for p in w.pending {
+        let done = false
+        for i in 0..endpoints.len() {
+            if endpoints[i].container != p.container || !endpoints[i].active { continue }
+            if AudioOutputs.set_volume(endpoints[i].id, p.level) {
+                endpoints[i].volume = .Some(p.level)
+                done = true
+            }
+        }
+        if !done && now_ms < p.deadline { waiting.push(p) }
+    }
+    w.pending = waiting
+}
+
+/// Reports `text` when it differs from what was last said, and returns it.
+priv fn problem(source: ProblemSource, before: Option<str>, move text: Option<str>, mut out: Vec<Update>) -> Option<str> {
+    if before != text { out.push(.Problem { source, text: text.clone() }) }
+    text
+}

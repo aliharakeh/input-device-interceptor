@@ -1,0 +1,39 @@
+/// What differs between the two operating systems the app runs on, as far as the pure logic cares: which inputs an
+/// app can stop, and how the texts name the system.
+namespace idi.core
+
+@derive(Copy, Eq, Show)
+pub enum Host { Windows, Linux }
+
+/// The OS this build is for. Anything that is not Windows follows the Linux rules.
+pub fn Host.current() -> Host { if std.os.target() is .Windows { .Windows } else { .Linux } }
+
+/// The OS name shown to the user.
+pub fn Host.name(h: Host) -> str { match h { .Windows => "Windows", .Linux => "Linux" } }
+
+/// Whether the app can stop the default action of this trigger. A Windows hook sees only keyboard and media keys.
+/// On Linux the app takes the whole device and passes on what it doesn't stop, so buttons and wheels work too; a
+/// gesture is only known once the finger has moved, which is too late to take it back.
+pub fn Host.can_block(h: Host, trigger_id: str) -> bool {
+    match h {
+        .Windows => idi.core.triggers.blockable_vk(trigger_id).is_some()
+        .Linux => {
+            let kind = trigger_id.split(":")[0]
+            kind == "key" || kind == "hid" || kind == "mouse" || kind == "wheel" || kind == "hwheel"
+        }
+    }
+}
+
+/// A description written for Windows, in the words of this OS.
+pub fn Host.text(h: Host, text: str) -> str {
+    if h == .Windows || !text.contains("Windows") { return text.clone() }
+    let out = text
+        .replace(" (Windows 11 default)", "")
+        .replace("Windows Search", "system search")
+        .replace("Windows default", "default action")
+        .replace("Windows' default", "the default")
+        .replace("some Windows versions", "some systems")
+        .replace("on Windows", "on this system")
+        .replace("Windows", "the system")
+    if out.starts_with("the ") { "T${out[1..]}" } else if out.starts_with("default") { "D${out[1..]}" } else { out }
+}

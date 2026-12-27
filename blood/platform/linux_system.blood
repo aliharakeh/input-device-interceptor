@@ -1,0 +1,160 @@
+/// Bluetooth, volume and autostart on Linux, through the programs a desktop already has: `bluetoothctl` (BlueZ),
+/// `pactl` (PulseAudio or PipeWire) and `xdg-open`.
+namespace idi.platform
+
+priv const COMMAND_TIMEOUT_NS: u64 = 5_000_000_000
+
+/// What a program printed, or `.None` when it is missing, failed or took too long.
+priv fn output_of(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    // Fixed English output, whatever the user's language is.
+    let cmd = std.sys.command("env")
+    cmd.args.push("LC_ALL=C")
+    cmd.args.push(program.clone())
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.timeout_ns = COMMAND_TIMEOUT_NS
+    if (try std.sys.Process.run_status(cmd)) is .Ok(o) {
+        if o.status is .Code { code: 0 } && !o.timed_out { return .Some(o.stdout.clone()) }
+    }
+    .None
+}
+
+/// Addresses in the list `bluetoothctl devices Paired` prints: `Device AA:BB:CC:DD:EE:FF Name`.
+pub fn parse_paired(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let words = line.trim().split(" ")
+        if words.len() >= 2 && words[0] == "Device" && container_of_address(words[1]).is_some() {
+            out.push(words[1].clone())
+        }
+    }
+    out
+}
+
+/// One device from `bluetoothctl info`.
+pub fn parse_device(address: str, text: str) -> Option<idi.core.BluetoothDevice> {
+    let d = idi.core.BluetoothDevice { container_id: container_of_address(address)?, name: address.clone() }
+    let low_energy = false
+    let classic = false
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.starts_with("Device ") && t.contains("(random)") { low_energy = true }
+        if t.starts_with("Alias: ") { d.name = t[7..].clone() }
+        if t == "Connected: yes" { d.is_connected = true }
+        // Classic devices have a class; HID over GATT and the GATT service mark Low Energy.
+        if t.starts_with("Class: ") { classic = true }
+        if t.starts_with("UUID: ") && (t.contains("00001812-") || t.contains("00001801-")) { low_energy = true }
+    }
+    d.transport = if low_energy && classic { "Classic + LE" } else if low_energy { "Bluetooth LE" } else { "Bluetooth Classic" }
+    .Some(d)
+}
+
+pub layer Radio.BlueZ: Radio needs { std.sys.Process } {
+    fn paired() -> Result<Vec<idi.core.BluetoothDevice>, str> {
+        // `paired-devices` is what BlueZ before 5.65 calls it.
+        let first = output_of("bluetoothctl", ["devices", "Paired"])
+        let list = if first is .Some(t) { t.clone() } else {
+            match output_of("bluetoothctl", ["paired-devices"]) {
+                .Some(t) => t
+                .None => return .Err("Bluetooth devices can't be listed: bluetoothctl (BlueZ) isn't installed or running.")
+            }
+        }
+        let out: Vec<idi.core.BluetoothDevice> = []
+        for address in parse_paired(list) {
+            let info = output_of("bluetoothctl", ["info", address.clone()]) ?? ""
+            if parse_device(address, info) is .Some(d) { out.push(d) }
+        }
+        .Ok(out)
+    }
+}
+
+/// The Bluetooth outputs in what `pactl list sinks` prints.
+pub fn parse_sinks(text: str) -> Vec<AudioEndpoint> {
+    let out: Vec<AudioEndpoint> = []
+    let current = AudioEndpoint {}
+    let known = false
+    for line in text.split("\n") {
+        let t = line.trim()
+        if line.starts_with("Sink #") {
+            if known { out.push(current.clone()) }
+            current = AudioEndpoint { active: true }
+            known = false
+        } else if t.starts_with("Name: ") {
+            current.id = t[6..].clone()
+            // bluez_output.AA_BB_CC_DD_EE_FF.1 (PipeWire), bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink (PulseAudio)
+            let parts = current.id.split(".")
+            if parts.len() >= 2 && parts[0].starts_with("bluez_") {
+                if container_of_address(parts[1]) is .Some(c) {
+                    current.container = c
+                    known = true
+                }
+            }
+        } else if t.starts_with("Description: ") {
+            current.name = t[13..].clone()
+        } else if t == "Mute: yes" {
+            current.muted = true
+        } else if t.starts_with("Volume: ") && current.volume.is_none() {
+            current.volume = first_percent(t)
+        }
+    }
+    if known { out.push(current) }
+    out
+}
+
+/// `40%` in `front-left: 26214 /  40% / -23.88 dB` as 0.4.
+priv fn first_percent(text: str) -> Option<f32> {
+    for word in text.split(" ") {
+        if !word.ends_with("%") { continue }
+        let n: u32 = 0
+        for i in 0..(word.len() - 1) {
+            let b = word.byte(i)
+            if b < '0' || b > '9' || n > 1000 { return .None }
+            n = n * 10 + (b - '0').to_u32()
+        }
+        return .Some(n.to_f32() / 100.0)
+    }
+    .None
+}
+
+pub layer AudioOutputs.Pulse: AudioOutputs needs { std.sys.Process } {
+    fn list() -> Result<Vec<AudioEndpoint>, str> {
+        match output_of("pactl", ["list", "sinks"]) {
+            .Some(t) => .Ok(parse_sinks(t))
+            .None => .Err("Device volumes aren't available: pactl (PulseAudio or PipeWire) isn't installed or running.")
+        }
+    }
+    fn set_volume(id: str, level: f32) -> bool {
+        output_of("pactl", ["set-sink-volume", id.clone(), idi.core.percent_text(level)]).is_some()
+    }
+}
+
+/// The autostart entry of the freedesktop specification. A path with spaces or special characters is quoted.
+pub fn autostart_entry(exe: str) -> str {
+    let quoted = exe.replace("\\", "\\\\").replace("\"", "\\\"").replace("`", "\\`").replace("$", "\\$").replace("%", "%%")
+    std.text.join([
+        "[Desktop Entry]", "Type=Application", "Name=Input Device Interceptor"
+        "Exec=\"$quoted\" --background", "X-GNOME-Autostart-enabled=true", ""
+    ], "\n")
+}
+
+priv fn autostart_path() -> Option<str> needs { std.sys.Env } {
+    // The settings folder's parent is the user's configuration folder.
+    let store = idi.core.Store.from_env_on(.Linux)?
+    let config = store.dir[..store.dir.len() - idi.core.APP_FOLDER.len() - 1].clone()
+    .Some(std.path.join(config, "autostart/input-device-interceptor.desktop"))
+}
+
+pub layer Desktop.Freedesktop: Desktop needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    fn autostart() -> bool {
+        let .Some(path) = autostart_path() else { return false }
+        (try std.sys.Fs.read(path)) is .Ok(_)
+    }
+    fn set_autostart(on: bool) -> bool {
+        let .Some(path) = autostart_path() else { return false }
+        if !on { return (try std.sys.Fs.remove(path)) is .Ok(_) }
+        let .Ok(exe) = (try std.sys.Process.self_path()) else { return false }
+        let dir = path[..path.len() - "/input-device-interceptor.desktop".len()].clone()
+        if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return false }
+        (try std.sys.Fs.write_atomic(path, std.bytes.of_str(autostart_entry(exe)))) is .Ok(_)
+    }
+    fn open_url(url: str) -> bool { output_of("xdg-open", [url.clone()]).is_some() }
+}

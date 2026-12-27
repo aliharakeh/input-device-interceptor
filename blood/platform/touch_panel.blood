@@ -1,0 +1,114 @@
+/// What the Touch tab shows, worked out from the state the platform reports.
+namespace idi.platform
+
+/// One saved touch collection and how it stands in this session.
+@derive(Eq, Show)
+pub struct CollectionStatus {
+    pub entry: idi.core.BlockedCollection
+    /// Kept from the system right now.
+    pub applied: bool = false
+    /// What the app's own reader is doing, when it reads this collection.
+    pub reader_status: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct DeviceMessage { pub device_key: str, pub text: str }
+
+@derive(Eq, Show)
+pub struct TouchSnapshot {
+    /// What blocking needs is there: HidHide on Windows, access to the input devices on Linux.
+    pub ready: bool = false
+    /// An operation runs, possibly waiting for the user's approval.
+    pub busy: bool = false
+    pub read_while_blocked: bool = true
+    pub collections: Vec<CollectionStatus> = []
+    pub messages: Vec<DeviceMessage> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum TouchAction { GetHidHide, Allow, Block }
+
+pub fn TouchAction.label(a: TouchAction, host: idi.core.Host) -> str {
+    match a {
+        .GetHidHide => "Get HidHide"
+        .Allow => "Allow touch again"
+        .Block => "Block touch from ${host.name()}"
+    }
+}
+
+@derive(Eq, Show)
+pub struct TouchPanel {
+    pub title: str
+    pub status: str
+    pub action: TouchAction
+    pub action_enabled: bool
+    pub busy: bool
+    pub read_visible: bool
+    pub read_checked: bool
+    pub read_enabled: bool
+}
+
+pub const HIDHIDE_URL: str = "https://github.com/nefarius/HidHide/releases/latest"
+
+pub fn TouchSnapshot.blocked_count(s: TouchSnapshot, device_key: str) -> u64 {
+    let n: u64 = 0
+    for c in s.collections { if c.entry.device_key == device_key { n += 1 } }
+    n
+}
+
+/// The Touch tab of `bt`, or `.None` when the device has no touch. `visible` counts the touch collections the system
+/// can see now.
+pub fn TouchSnapshot.panel(
+    s: TouchSnapshot,
+    bt: idi.core.BluetoothDevice,
+    visible: u64,
+    host: idi.core.Host,
+) -> Option<TouchPanel> {
+    let key = bt.device_key()
+    let blocked = s.blocked_count(key) > 0
+    if !blocked && visible == 0 { return .None }
+    let needs_hidhide = host == .Windows && !s.ready
+    let action: TouchAction = if needs_hidhide { .GetHidHide } else if blocked { .Allow } else { .Block }
+    let status = if needs_hidhide {
+        "Blocking touch needs HidHide, a free driver that hides a device from Windows but not from this app."
+    } else if !blocked {
+        not_blocked_text(host)
+    } else if !bt.is_connected {
+        "Touch blocking is saved. It will be applied when this device connects."
+    } else if s.all_applied(key) {
+        "Blocked while this app runs. Touch is restored on Quit. ${s.reading_text(key)}"
+    } else {
+        "Touch blocking is saved but has not been applied in this session."
+    }
+    for m in s.messages { if m.device_key == key { status = "${m.text}\n$status" } }
+    .Some(TouchPanel {
+        title: "Touch input from ${bt.name}"
+        status, action
+        action_enabled: !s.busy && (needs_hidhide || bt.is_connected) && (needs_hidhide || s.ready)
+        busy: s.busy
+        read_visible: blocked
+        read_checked: s.read_while_blocked
+        read_enabled: !s.busy
+    })
+}
+
+priv fn not_blocked_text(host: idi.core.Host) -> str {
+    match host {
+        .Windows => "Windows acts on this device's touch: swipes scroll whatever is under the fake finger, on top of your mappings. Blocking hides the touch channel while this app runs. Applying and restoring it needs administrator approval."
+        .Linux => "Your desktop acts on this device's touch: swipes scroll whatever is under the fake finger, on top of your mappings. Blocking keeps the touch channel for this app alone while it runs."
+    }
+}
+
+priv fn TouchSnapshot.all_applied(s: TouchSnapshot, key: str) -> bool {
+    for c in s.collections { if c.entry.device_key == key && !c.applied { return false } }
+    true
+}
+
+priv fn TouchSnapshot.reading_text(s: TouchSnapshot, key: str) -> str {
+    if !s.read_while_blocked { return "The app isn't reading touch, so touch mappings are paused." }
+    let texts: Vec<str> = []
+    for c in s.collections {
+        if c.entry.device_key == key && c.reader_status is .Some(t) { if !texts.contains(t) { texts.push(t.clone()) } }
+    }
+    std.text.join(texts, " ")
+}

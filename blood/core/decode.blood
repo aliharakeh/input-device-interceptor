@@ -536,6 +536,44 @@ pub fn Decoder.hid_report(mut d: Decoder, id: DeviceId, now: EventTime, report: 
     }
 }
 
+/// What a device reports once its input is already split into usages, as Linux's evdev delivers it: everything held
+/// now (`pressed`), and where the finger is when it is a touch surface.
+pub struct UsageState {
+    pub pressed: Vec<HidUsage> = []
+    pub touch: Option<TouchPoint> = .None
+    pub touch_range: i32 = 1000
+    pub details: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub struct TouchPoint { pub x: i32, pub y: i32 }
+
+/// `UsageState` counterpart of `hid_report`: the same presses, releases and gestures without a HID parser.
+pub fn Decoder.usage_state(mut d: Decoder, id: DeviceId, now: EventTime, u: UsageState, mut out: DecodeOutput) {
+    let .Some(i) = d.index(id) else { return }
+    let src = Source { device: id, time: now }
+    let before = out.events.len()
+    let moved = false
+    if u.touch is .Some(p) {
+        moved = p.x != d.entries[i].state.touch.x || p.y != d.entries[i].state.touch.y
+        d.entries[i].state.touch = Point { x: p.x, y: p.y }
+    }
+    d.entries[i].state.diff_buttons(src, 0, u.pressed, u.touch_range, u.details, mut out)
+    if moved && out.events.len() == before {
+        let kind = d.entries[i].info.kind.clone()
+        let at = d.entries[i].state.touch
+        d.entries[i].state.emit(src, InputEvent {
+            action: "Move"
+            name: "$kind movement"
+            code: "X=${at.x}  Y=${at.y}"
+            behavior: "Position/axis update"
+            details: u.details.clone()
+            is_movement: true
+        }, mut out)
+    }
+}
+
+
 @derive(Copy)
 priv struct ReportValue { usage: HidUsage, value: i32, changed: bool, absolute: bool }
 

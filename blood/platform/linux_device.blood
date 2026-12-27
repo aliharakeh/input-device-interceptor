@@ -1,0 +1,235 @@
+/// One evdev device: what kind it is, and how its raw packets become the core's keyboard, mouse and usage input.
+namespace idi.platform
+
+/// The collection kind Windows would report, so the window and the mappings read the same on both systems. `.None`
+/// for devices that aren't worth listing.
+pub fn node_kind(n: NodeInfo) -> Option<str> {
+    if n.name.starts_with(VIRTUAL_PREFIX) || n.bus == BUS_HOST || n.bus == BUS_ISA { return .None }
+    let pointer = has_bit(n.props, 0)
+    if has_bit(n.keys, BTN_TOUCH) {
+        if has_bit(n.props, 1) || (!pointer && !has_bit(n.keys, 0x145)) { return .Some("Touch Screen") }
+        if has_bit(n.keys, 0x145) { return .Some("Touch Pad") }
+        return .Some("Pen")
+    }
+    if has_bit(n.rels, REL_X) && has_bit(n.keys, BTN_LEFT) { return .Some("Mouse") }
+    if has_bit(n.keys, 16) && has_bit(n.keys, 57) { return .Some("Keyboard") }
+    if has_bit(n.keys, 0x130) { return .Some("Gamepad") }
+    if has_bit(n.keys, 0x120) { return .Some("Joystick") }
+    if has_bit(n.keys, 115) || has_bit(n.keys, 164) || has_bit(n.keys, 163) { return .Some("Consumer Control (media keys)") }
+    if has_bit(n.keys, 116) || has_bit(n.keys, 142) { return .Some("System Control") }
+    if has_bit(n.keys, 1) || has_bit(n.keys, 28) { return .Some("Keyboard") }
+    .None
+}
+
+/// The container a Bluetooth address stands for. Linux has no container ids, so the app makes its own from the
+/// address: the same device always gets the same one.
+pub fn container_of_address(address: str) -> Option<idi.core.Guid> {
+    let parts = address.replace("_", ":").split(":")
+    if parts.len() != 6 { return .None }
+    let lo: u64 = 0
+    for p in parts {
+        if p.len() != 2 { return .None }
+        for i in 0..2u64 { lo = lo * 16 + hex_digit(p.byte(i))?.to_u64() }
+    }
+    .Some(idi.core.Guid { hi: 0x4944_4900_B1E0_4000, lo: 0x8000_0000_0000_0000 + lo })
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    let l = b | 0x20
+    if l >= 'a' && l <= 'f' { .Some(l - 'a' + 10) } else { .None }
+}
+
+/// The endings the kernel adds to the device name for each of its collections.
+priv const NAME_ENDINGS: [str; 8] = [
+    " Consumer Control", " System Control", " Touchscreen", " Touchpad", " Keyboard", " Mouse", " Wireless Radio Control", " UNKNOWN",
+]
+
+pub fn device_name(n: NodeInfo) -> str {
+    for e in NAME_ENDINGS {
+        if n.name.ends_with(e) && n.name.len() > e.len() { return n.name[..n.name.len() - e.len()].clone() }
+    }
+    n.name.clone()
+}
+
+/// The description of a listed device. `path` identifies it across restarts, which `/dev/input/event3` doesn't.
+pub fn describe_node(n: NodeInfo, kind: str) -> idi.core.DeviceInfo {
+    let bluetooth = n.bus == BUS_BLUETOOTH
+    let ids = idi.core.naming.vid_pid_text(n.vendor.to_u32(), n.product.to_u32())
+    let name = device_name(n)
+    let fallback = name.is_empty()
+    let path = "evdev:$ids:${n.uniq}:${n.name}:$kind"
+    idi.core.DeviceInfo {
+        name: if fallback { idi.core.naming.fallback_name(path, bluetooth, .Some(ids.clone())) } else { name }
+        name_is_fallback: fallback
+        kind: kind.clone()
+        vid_pid: if n.vendor == 0 && n.product == 0 { .None } else { .Some(ids) }
+        is_bluetooth: bluetooth
+        container_id: if bluetooth { container_of_address(n.uniq) } else { .None }
+        path
+    }
+}
+
+/// What one raw event asks for, as a trigger id; `.None` for events no trigger stands for. `scan` is the HID usage
+/// the kernel reported just before a key.
+pub fn trigger_of(e: RawEvent, scan: u32) -> Option<str> {
+    match e.kind {
+        EV_KEY => {
+            if key_usage(e.code, scan) is .Some(u) { return .Some(idi.core.triggers.hid(u.page, u.usage)) }
+            if mouse_flag(e.code) is .Some(flag) { return .Some(idi.core.triggers.mouse(flag)) }
+            if key_to_vk(e.code) is .Some(vk) { .Some(idi.core.triggers.key(vk)) } else { .None }
+        }
+        EV_REL => {
+            if e.value == 0 { return .None }
+            match e.code {
+                REL_WHEEL | REL_WHEEL_HI_RES => .Some(idi.core.triggers.wheel(e.value > 0))
+                REL_HWHEEL | REL_HWHEEL_HI_RES => .Some(idi.core.triggers.hwheel(e.value > 0))
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+/// The HID usage of a key that isn't a keyboard key: media keys, and buttons of gamepads and other controls.
+pub fn key_usage(code: u16, scan: u32) -> Option<idi.core.HidUsage> {
+    let page = (scan >> 16).to_u16()
+    let usage = (scan & 0xFFFF).to_u16()
+    if code == BTN_TOUCH || (code >= 0x140 && code < 0x150) { return .None }
+    if mouse_flag(code).is_some() { return .None }
+    if page == 0x0C || page == 0x09 || page == 0x0B { return .Some(idi.core.HidUsage { page, usage }) }
+    if code >= 0x120 && code < 0x140 { return .Some(idi.core.HidUsage { page: 0x09, usage: code % 16 + 1 }) }
+    if page == 0x01 && key_to_vk(code).is_none() { return .Some(idi.core.HidUsage { page, usage }) }
+    .None
+}
+
+/// The Raw Input flag of a mouse button going down.
+pub fn mouse_flag(code: u16) -> Option<u16> {
+    match code {
+        0x110 => .Some(0x0001)
+        0x111 => .Some(0x0004)
+        0x112 => .Some(0x0010)
+        0x113 | 0x116 => .Some(0x0040)
+        0x114 | 0x115 => .Some(0x0100)
+        _ => .None
+    }
+}
+
+/// Reads the packets of one device. Holds what has to survive from one packet to the next.
+pub struct PacketReader {
+    priv kind: str
+    priv range: i32
+    priv multitouch_only: bool
+    priv pressed: Vec<idi.core.HidUsage> = []
+    priv touching: bool = false
+    priv x: i32 = 0
+    priv y: i32 = 0
+    /// Codes of the held usages, with the usage each one went down as.
+    priv held: Vec<HeldUsage> = []
+}
+
+@derive(Copy)
+priv struct HeldUsage { code: u16, usage: idi.core.HidUsage }
+
+pub fn PacketReader.new(n: NodeInfo, kind: str) -> PacketReader {
+    let mt = !has_bit(n.abs, ABS_X)
+    let axis = if mt { ABS_MT_POSITION_X } else { ABS_X }
+    let range: i32 = 1000
+    for a in n.axes { if a.code == axis && a.max > a.min { range = a.max.wrapping_sub(a.min) } }
+    PacketReader { kind: kind.clone(), range, multitouch_only: mt }
+}
+
+/// Decodes one packet: the events between two `SYN_REPORT`s.
+pub fn PacketReader.decode(
+    mut p: PacketReader,
+    mut decoder: idi.core.Decoder,
+    id: idi.core.DeviceId,
+    now: idi.core.EventTime,
+    packet: [RawEvent],
+    mut out: idi.core.DecodeOutput,
+) {
+    let mouse = idi.core.MouseData {}
+    let hwheel: i32 = 0
+    let scan: u32 = 0
+    let usages_changed = false
+    for e in packet {
+        match e.kind {
+            EV_MSC => if e.code == MSC_SCAN { scan = e.value.cast_unsigned() }
+            EV_KEY => {
+                if e.code == BTN_TOUCH {
+                    p.touching = e.value != 0
+                    usages_changed = true
+                } else if mouse_flag(e.code) is .Some(flag) {
+                    if e.value != 2 { mouse.buttons = mouse.buttons | (if e.value == 0 { flag << 1 } else { flag }) }
+                } else if p.usage_key(e, scan) {
+                    usages_changed = true
+                } else if key_usage(e.code, scan).is_none() && key_to_vk(e.code) is .Some(vk) {
+                    let flags = if e.value == 0 { idi.core.RI_KEY_BREAK } else { 0 }
+                    decoder.keyboard(id, now, idi.core.KeyboardData { make_code: e.code, flags, vk }, mut out)
+                }
+                scan = 0
+            }
+            EV_REL => match e.code {
+                REL_X => mouse.x = mouse.x.wrapping_add(e.value)
+                REL_Y => mouse.y = mouse.y.wrapping_add(e.value)
+                REL_WHEEL => mouse.wheel = wheel_i16(e.value)
+                REL_HWHEEL => hwheel = e.value
+                _ => {}
+            }
+            EV_ABS => if p.position(e) { usages_changed = true }
+            _ => {}
+        }
+    }
+    if mouse.wheel != 0 { mouse.buttons = mouse.buttons | idi.core.RI_MOUSE_WHEEL }
+    if mouse.buttons != 0 || mouse.x != 0 || mouse.y != 0 { decoder.mouse(id, now, mouse, mut out) }
+    if hwheel != 0 {
+        let data = idi.core.MouseData { buttons: idi.core.RI_MOUSE_HWHEEL, wheel: wheel_i16(hwheel) }
+        decoder.mouse(id, now, data, mut out)
+    }
+    if usages_changed { p.report(mut decoder, id, now, mut out) }
+}
+
+priv fn wheel_i16(notches: i32) -> i16 {
+    let n = if notches > 200 { 200 } else if notches < -200 { -200 } else { notches }
+    (n * 120).to_i16()
+}
+
+/// Tracks a key that is reported as a usage. A release needs the usage of its press: not every driver repeats the
+/// scan code.
+priv fn PacketReader.usage_key(mut p: PacketReader, e: RawEvent, scan: u32) -> bool {
+    let at = p.held.find_index { h => h.code == e.code }
+    if e.value == 0 {
+        let .Some(i) = at else { return false }
+        if (try p.held.remove(i)) is .Ok(h) {
+            p.pressed.retain { u => u != h.usage }
+            return true
+        }
+        return false
+    }
+    if at.is_some() { return e.value == 2 }
+    let .Some(usage) = key_usage(e.code, scan) else { return false }
+    p.held.push(HeldUsage { code: e.code, usage })
+    if !p.pressed.contains(usage) { p.pressed.push(usage) }
+    true
+}
+
+priv fn PacketReader.position(mut p: PacketReader, e: RawEvent) -> bool {
+    let (x, y) = if p.multitouch_only { (ABS_MT_POSITION_X, ABS_MT_POSITION_Y) } else { (ABS_X, ABS_Y) }
+    if e.code == x { p.x = e.value } else if e.code == y { p.y = e.value } else { return false }
+    p.kind == "Touch Screen"
+}
+
+priv fn PacketReader.report(
+    p: PacketReader,
+    mut decoder: idi.core.Decoder,
+    id: idi.core.DeviceId,
+    now: idi.core.EventTime,
+    mut out: idi.core.DecodeOutput,
+) {
+    let state = idi.core.UsageState { pressed: p.pressed.clone(), touch_range: p.range }
+    if p.kind == "Touch Screen" {
+        if p.touching { state.pressed.push(idi.core.HidUsage { page: 0x0D, usage: 0x42 }) }
+        state.touch = .Some(idi.core.TouchPoint { x: p.x, y: p.y })
+    }
+    decoder.usage_state(id, now, state, mut out)
+}

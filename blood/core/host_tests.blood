@@ -1,0 +1,24 @@
+namespace idi.core.host_tests
+
+test "Windows stops keys and media keys, Linux also buttons and wheels" {
+    for id in ["key:AF", "hid:000C:00E9"] {
+        assert idi.core.Host.can_block(.Windows, id)
+        assert idi.core.Host.can_block(.Linux, id)
+    }
+    for id in ["mouse:0001", "wheel:up", "hwheel:left", "hid:000C:0065"] {
+        assert !idi.core.Host.can_block(.Windows, id)
+        assert idi.core.Host.can_block(.Linux, id)
+    }
+    for id in ["touch:up", "drag:left", ""] {
+        assert !idi.core.Host.can_block(.Windows, id)
+        assert !idi.core.Host.can_block(.Linux, id)
+    }
+}
+
+test "texts name the system they run on" {
+    let t = "Windows handles this input internally; apps can't block it"
+    std.test.assert_eq("windows", idi.core.Host.text(.Windows, t), t)
+    std.test.assert_eq("linux", idi.core.Host.text(.Linux, t), "The system handles this input internally; apps can't block it")
+    std.test.assert_eq("mid", idi.core.Host.text(.Linux, "Usually ignored by Windows"), "Usually ignored by the system")
+    std.test.assert_eq("plain", idi.core.Host.text(.Linux, "Moves the cursor"), "Moves the cursor")
+}

@@ -1,0 +1,79 @@
+/// The two background threads. Each owns its state, takes commands from one channel and answers into another, and ends
+/// at `Stop`.
+namespace idi.platform
+
+/// The longest an input command waits before it is seen; input itself is read at once.
+priv const COMMAND_POLL_MS: i32 = 100
+priv const SYSTEM_POLL_NS: u64 = 250_000_000
+
+pub fn now() -> idi.core.EventTime needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let offset = if (try std.sys.Clock.zone_offset(t)) is .Ok(s) { s } else { 0 }
+    idi.core.EventTime { unix_ms: t.ns / 1_000_000, utc_offset_minutes: (offset / 60).to_i32() }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// What the input thread starts with.
+pub struct InputOptions {
+    pub store: idi.core.Store
+    pub rules: Vec<idi.core.MappingRule> = []
+    pub mappings_enabled: bool = true
+    pub touch: idi.core.TouchBlockState = idi.core.TouchBlockState {}
+}
+
+/// The Linux input thread.
+pub fn run_linux_input(
+    move o: InputOptions,
+    commands: std.sync.Receiver<InputCommand>,
+    updates: std.sync.Sink<Update>,
+) needs { Evdev, std.sys.Clock, std.sys.Fs } {
+    let store = o.store.clone()
+    let engine = Engine.new(o.rules.clone(), o.mappings_enabled, o.touch.clone())
+    let running = true
+    while running {
+        let out: Vec<Update> = []
+        while commands.try_recv() is .Ok(c) {
+            if c is .Stop { running = false; break }
+            if engine.command(c) { save_touch(store, engine.touch_state(), mut out) }
+        }
+        if running { engine.turn(now_ms(), now(), mut out) }
+        send(updates, out)
+        if running { Evdev.wait(engine.fds(), COMMAND_POLL_MS) }
+    }
+    engine.close()
+    send(updates, [.Stopped { restored: true }])
+}
+
+/// The thread for Bluetooth and audio lookups.
+pub fn run_system(
+    commands: std.sync.Receiver<SystemCommand>,
+    updates: std.sync.Sink<Update>,
+) needs { Radio, AudioOutputs, std.sys.Clock } {
+    let worker = SystemWorker.new()
+    loop {
+        let out: Vec<Update> = []
+        worker.turn(now_ms(), mut out)
+        send(updates, out)
+        let next = commands.recv_timeout(SYSTEM_POLL_NS)
+        while next is .Ok(c) {
+            if c is .Stop { return }
+            worker.command(c, now_ms())
+            next = commands.recv_timeout(0)
+        }
+        if next is .Err(.Closed) { return }
+    }
+}
+
+priv fn send(updates: std.sync.Sink<Update>, move out: Vec<Update>) {
+    // Nobody listens any more once the window is gone.
+    for u in move out { if updates.try_send(move u) is .Err(_) { return } }
+}
+
+priv fn save_touch(store: idi.core.Store, state: idi.core.TouchBlockState, mut out: Vec<Update>) needs { std.sys.Fs } {
+    let text: Option<str> = match (try store.save_touch_block(state)) {
+        .Ok(_) => .None
+        .Err(e) => .Some("Could not change touch blocking: $e")
+    }
+    out.push(.Problem { source: .Touch, text })
+}

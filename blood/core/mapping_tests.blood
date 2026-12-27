@@ -51,10 +51,10 @@ test "rule texts" {
     assert r.summary() == "Nothing"
     assert r.trigger_label() == "Volume Up (Consumer)"
     assert r.can_block()
-    assert r.block_hint() == "Stop Windows' default action for this input (only for this device)"
+    assert r.block_hint() == idi.core.Host.current().text("Stop Windows' default action for this input (only for this device)")
     r.trigger_id = "touch:up"
     assert !r.can_block()
-    assert r.block_hint() == "Touch is blocked for the whole device — use \"Block touch from Windows\" above"
+    assert r.block_hint() == idi.core.Host.current().text("Touch is blocked for the whole device — use \"Block touch from Windows\" above")
     assert !r.is_scroll() && !r.is_keyboard()
 }
 

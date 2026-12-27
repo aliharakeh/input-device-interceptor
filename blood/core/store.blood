@@ -233,9 +233,23 @@ pub struct Loaded<T> {
 pub struct Store { pub dir: str }
 
 /// The store in `%APPDATA%\InputDeviceInterceptor`, or `.None` if `APPDATA` is not set.
-pub fn Store.from_env() -> Option<Store> needs { std.sys.Env } {
-    let appdata = std.sys.Env.var("APPDATA")?
-    if appdata.is_empty() { .None } else { .Some(Store { dir: std.path.join(appdata, APP_FOLDER) }) }
+pub fn Store.from_env() -> Option<Store> needs { std.sys.Env } { Store.from_env_on(Host.current()) }
+
+/// `%AppData%` on Windows; `$XDG_CONFIG_HOME` or `~/.config` on Linux.
+pub fn Store.from_env_on(host: Host) -> Option<Store> needs { std.sys.Env } {
+    let base = match host {
+        .Windows => env_dir("APPDATA")?
+        .Linux => match env_dir("XDG_CONFIG_HOME") {
+            .Some(dir) => dir
+            .None => std.path.join(env_dir("HOME")?, ".config")
+        }
+    }
+    .Some(Store { dir: std.path.join(base, APP_FOLDER) })
+}
+
+priv fn env_dir(name: str) -> Option<str> needs { std.sys.Env } {
+    let dir = std.sys.Env.var(name)?
+    if dir.is_empty() { .None } else { .Some(dir) }
 }
 
 pub fn Store.mappings_path(s: Store) -> str { std.path.join(s.dir, "mappings.json") }

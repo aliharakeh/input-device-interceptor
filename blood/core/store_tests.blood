@@ -200,9 +200,14 @@ test "files round trip" {
 
 test "the data folder" {
     provide { std.sys.Env.Test } {
-        assert idi.core.Store.from_env() == .None
+        assert idi.core.Store.from_env_on(.Windows) == .None
+        assert idi.core.Store.from_env_on(.Linux) == .None
         std.sys.Env.TestControl.set("APPDATA", "/roaming")
-        assert idi.core.Store.from_env() == .Some(idi.core.Store { dir: "/roaming/InputDeviceInterceptor" })
+        assert idi.core.Store.from_env_on(.Windows) == .Some(idi.core.Store { dir: "/roaming/InputDeviceInterceptor" })
+        std.sys.Env.TestControl.set("HOME", "/home/me")
+        assert idi.core.Store.from_env_on(.Linux) == .Some(idi.core.Store { dir: "/home/me/.config/InputDeviceInterceptor" })
+        std.sys.Env.TestControl.set("XDG_CONFIG_HOME", "/cfg")
+        assert idi.core.Store.from_env_on(.Linux) == .Some(idi.core.Store { dir: "/cfg/InputDeviceInterceptor" })
     }
     assert idi.core.Store { dir: "d" }.settings_path() == "d/settings.json"
 }

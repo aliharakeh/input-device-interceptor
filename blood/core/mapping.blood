@@ -100,12 +100,12 @@ pub fn MappingRule.is_keyboard(r: MappingRule) -> bool { r.operation == .Keyboar
 pub fn MappingRule.trigger_label(r: MappingRule) -> str { idi.core.triggers.describe(r.trigger_id) }
 
 /// Whether "block Windows default" is possible for this trigger.
-pub fn MappingRule.can_block(r: MappingRule) -> bool { idi.core.triggers.can_block(r.trigger_id) }
+pub fn MappingRule.can_block(r: MappingRule) -> bool { Host.current().can_block(r.trigger_id) }
 
 /// Tooltip of the "block Windows default" option.
 pub fn MappingRule.block_hint(r: MappingRule) -> str {
-    if r.can_block() { return "Stop Windows' default action for this input (only for this device)" }
-    idi.core.triggers.why_cant_block(r.trigger_id)
+    if r.can_block() { return Host.current().text("Stop Windows' default action for this input (only for this device)") }
+    Host.current().text(idi.core.triggers.why_cant_block(r.trigger_id))
 }
 
 /// `Scroll up 2.5`, `Scroll down 3`, `Ctrl+Shift+A` or `Nothing`.
@@ -249,6 +249,12 @@ pub fn MappingEngine.edit(mut e: MappingEngine, f: (mut Vec<MappingRule>) -> ())
     e.recompute()
 }
 
+/// Replaces every rule.
+pub fn MappingEngine.set_rules(mut e: MappingEngine, move rules: Vec<MappingRule>) {
+    e.rules = rules
+    e.recompute()
+}
+
 /// How many rules are saved for a device key (`bt:...` / `dev:...`).
 pub fn MappingEngine.count_for(e: MappingEngine, device_key: str) -> u64 {
     let n: u64 = 0
@@ -290,6 +296,22 @@ priv fn MappingEngine.recompute(mut e: MappingEngine) {
 }
 
 /// The keyboard hook asks `is_candidate` for every key, so it is one set lookup.
+/// Whether a rule stops the default action of `trigger` from this device.
+pub fn MappingEngine.blocks(e: MappingEngine, device: DeviceInfo, trigger: str) -> bool {
+    if !e.enabled { return false }
+    for r in e.rules {
+        if r.enabled && r.block_default && r.trigger_id == trigger && r.can_block() && r.in_scope(device) { return true }
+    }
+    false
+}
+
+/// Whether any rule that runs now stops something from this device.
+pub fn MappingEngine.blocks_any(e: MappingEngine, device: DeviceInfo) -> bool {
+    if !e.enabled { return false }
+    for r in e.rules { if r.enabled && r.block_default && r.can_block() && r.in_scope(device) { return true } }
+    false
+}
+
 impl BlockPolicy for MappingEngine {
     fn is_candidate(e: Self, vk: u16) -> bool { e.blockable_vks.contains(vk) }
 

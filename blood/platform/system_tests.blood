@@ -1,0 +1,106 @@
+namespace idi.platform.system_tests
+
+const INFO: str = "Device E4:17:D8:00:11:22 (random)\n\tName: Smart Ring\n\tAlias: My ring\n\tPaired: yes\n\tConnected: yes\n\tUUID: Human Interface Device    (00001812-0000-1000-8000-00805f9b34fb)\n"
+const HEADSET: str = "Device AA:BB:CC:DD:EE:FF (public)\n\tAlias: Headset\n\tClass: 0x00240404\n\tConnected: no\n"
+const SINKS: str = "Sink #51\n\tState: RUNNING\n\tName: alsa_output.pci-0000_00_1f.3.analog-stereo\n\tDescription: Built-in\n\tMute: no\n\tVolume: front-left: 65536 / 100% / 0.00 dB\n\nSink #60\n\tName: bluez_output.AA_BB_CC_DD_EE_FF.1\n\tDescription: Headset\n\tMute: yes\n\tVolume: front-left: 26214 /  40% / -23.88 dB,   front-right: 26214 /  45% / -23.88 dB\n\tBase Volume: 65536 / 100% / 0.00 dB\n"
+
+test "bluetoothctl output" {
+    let list = "Agent registered\nDevice E4:17:D8:00:11:22 Smart Ring\nDevice AA:BB:CC:DD:EE:FF Headset\nDevice nonsense\n"
+    assert idi.platform.parse_paired(list) == ["E4:17:D8:00:11:22", "AA:BB:CC:DD:EE:FF"]
+    let .Some(ring) = idi.platform.parse_device("E4:17:D8:00:11:22", INFO) else { assert false; return }
+    assert ring.name == "My ring" && ring.is_connected && ring.transport == "Bluetooth LE"
+    assert idi.platform.container_of_address("e4:17:d8:00:11:22") == .Some(ring.container_id)
+    let .Some(headset) = idi.platform.parse_device("AA:BB:CC:DD:EE:FF", HEADSET) else { assert false; return }
+    assert !headset.is_connected && headset.transport == "Bluetooth Classic"
+}
+
+test "pactl output" {
+    let sinks = idi.platform.parse_sinks(SINKS)
+    assert sinks.len() == 1
+    assert sinks[0].id == "bluez_output.AA_BB_CC_DD_EE_FF.1" && sinks[0].name == "Headset" && sinks[0].muted
+    assert sinks[0].volume == .Some(0.4)
+    assert idi.platform.container_of_address("AA:BB:CC:DD:EE:FF") == .Some(sinks[0].container)
+}
+
+test "the autostart entry quotes its path" {
+    let e = idi.platform.autostart_entry("/home/me/my apps/100%/idi")
+    assert e.contains("Exec=\"/home/me/my apps/100%%/idi\" --background\n")
+}
+
+// ---------------------------------------------------------------------------------------------- the worker
+
+priv struct Fake { devices: Vec<idi.core.BluetoothDevice> = [], outputs: Vec<idi.platform.AudioEndpoint> = [], broken: bool = false, set: Vec<str> = [] }
+
+priv service Control {
+    fn devices(list: Vec<idi.core.BluetoothDevice>);
+    fn outputs(list: Vec<idi.platform.AudioEndpoint>);
+    fn broken(on: bool);
+    fn set() -> Vec<str>;
+}
+
+priv layer FakeSystem(): idi.platform.Radio, idi.platform.AudioOutputs, Control {
+    let state: std.sync.Shared<std.sync.Mutex<Fake>> = std.sync.Shared.new_mutex<Fake>(Fake {})
+    fn paired() -> Result<Vec<idi.core.BluetoothDevice>, str> {
+        std.sync.Shared.with_mutex<Fake, Result<Vec<idi.core.BluetoothDevice>, str>>(
+            state, |mut s: Fake| -> Result<Vec<idi.core.BluetoothDevice>, str> {
+                if s.broken { .Err("no radio") } else { .Ok(s.devices.clone()) }
+            },
+        )
+    }
+    fn list() -> Result<Vec<idi.platform.AudioEndpoint>, str> {
+        std.sync.Shared.with_mutex<Fake, Result<Vec<idi.platform.AudioEndpoint>, str>>(
+            state, |mut s: Fake| -> Result<Vec<idi.platform.AudioEndpoint>, str> { .Ok(s.outputs.clone()) },
+        )
+    }
+    fn set_volume(id: str, level: f32) -> bool {
+        std.sync.Shared.with_mutex<Fake, bool>(state, |mut s: Fake| -> bool {
+            s.set.push("$id ${idi.core.percent_text(level)}")
+            true
+        })
+    }
+    fn devices(list: Vec<idi.core.BluetoothDevice>) {
+        std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| { s.devices = list.clone() })
+    }
+    fn outputs(list: Vec<idi.platform.AudioEndpoint>) {
+        std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| { s.outputs = list.clone() })
+    }
+    fn broken(on: bool) { std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| { s.broken = on }) }
+    fn set() -> Vec<str> {
+        std.sync.Shared.with_mutex<Fake, Vec<str>>(state, |mut s: Fake| -> Vec<str> { std.mem.take(mut s.set) })
+    }
+}
+
+priv fn turn(mut w: idi.platform.SystemWorker, at: u64) -> Vec<idi.platform.Update> needs { idi.platform.Radio, idi.platform.AudioOutputs } {
+    let out: Vec<idi.platform.Update> = []
+    w.turn(at, mut out)
+    out
+}
+
+test "changes are reported once and a volume waits for its output" {
+    provide { FakeSystem() } {
+        let w = idi.platform.SystemWorker.new()
+        assert turn(mut w, 0).len() == 2 // empty lists are news the first time
+        assert turn(mut w, 10_000).is_empty()
+        let c = idi.core.Guid { hi: 1, lo: 1 }
+        w.command(.ApplyVolume { container: c, level: 0.3, wait: true }, 10_000)
+        assert turn(mut w, 10_100).is_empty()
+        let output = idi.platform.AudioEndpoint { id: "a", container: c, active: true, volume: .Some(0.9) }
+        Control.outputs([output.clone()])
+        output.volume = .Some(0.3)
+        assert turn(mut w, 12_000) == [idi.platform.Update.Audio { endpoints: [output] }]
+        assert Control.set() == ["a 30%"]
+        let _ = turn(mut w, 14_000)
+        assert Control.set().is_empty()
+        Control.outputs([])
+        w.command(.ApplyVolume { container: c, level: 0.3, wait: true }, 20_000)
+        let _ = turn(mut w, 41_000)
+        Control.outputs([idi.platform.AudioEndpoint { id: "a", container: c, active: true }])
+        let _ = turn(mut w, 43_000)
+        assert Control.set().is_empty() // it gave up
+        Control.broken(true)
+        assert turn(mut w, 50_000).contains(.Problem { source: .Bluetooth, text: .Some("no radio") })
+        assert turn(mut w, 60_000).is_empty()
+        Control.broken(false)
+        assert turn(mut w, 70_000).contains(.Problem { source: .Bluetooth, text: .None })
+    }
+}

@@ -1,0 +1,96 @@
+/// The contract between the platform threads and the window: commands go in, updates come out.
+namespace idi.platform
+
+/// What the window asks the input thread to do.
+@derive(Eq, Show)
+pub enum InputCommand {
+    SetRules { rules: Vec<idi.core.MappingRule> }
+    SetMappingsEnabled { on: bool }
+    /// Stop the system from seeing the touch of a Bluetooth device, and remember that choice.
+    BlockTouch { device_key: str, device_name: str, container: idi.core.Guid }
+    /// Give the touch back and forget the choice.
+    AllowTouch { device_key: str }
+    /// Whether the app itself keeps reading a blocked touch surface, for touch mappings.
+    SetReadWhileBlocked { on: bool }
+    /// The Bluetooth devices connected now: saved touch choices apply to these.
+    Connected { containers: Vec<idi.core.Guid> }
+    /// Give every device back and end the thread. `Stopped` answers it.
+    Stop
+}
+
+/// What the window asks the thread that runs slow lookups to do.
+@derive(Copy, Eq, Show)
+pub enum SystemCommand {
+    RefreshBluetooth
+    /// Sets the volume of every active output of `container`; with `wait`, keeps trying until one is active.
+    ApplyVolume { container: idi.core.Guid, level: f32, wait: bool }
+    Stop
+}
+
+/// What the platform tells the window.
+@derive(Eq, Show)
+pub enum Update {
+    /// A device appeared or its description changed.
+    Device { id: idi.core.DeviceId, info: idi.core.DeviceInfo }
+    DeviceGone { id: idi.core.DeviceId }
+    Input { event: idi.core.InputEvent }
+    Bluetooth { devices: Vec<idi.core.BluetoothDevice> }
+    Audio { endpoints: Vec<AudioEndpoint> }
+    Touch { snapshot: TouchSnapshot }
+    /// Something the user has to know, or `.None` when that problem is gone.
+    Problem { source: ProblemSource, text: Option<str> }
+    /// The input thread ended. `restored` is false when touch could not be given back and the app must stay open.
+    Stopped { restored: bool }
+}
+
+/// Where a problem comes from; each source shows at most one.
+@derive(Copy, Eq, Hash, Show)
+pub enum ProblemSource { Reading, Sending, Bluetooth, Audio, Touch }
+
+/// One audio output of a device.
+@derive(Eq, Show)
+pub struct AudioEndpoint {
+    pub id: str = ""
+    pub container: idi.core.Guid = idi.core.Guid.nil()
+    pub name: str = ""
+    /// Plugged in or connected. Only active outputs have a volume.
+    pub active: bool = false
+    pub volume: Option<f32> = .None
+    pub muted: bool = false
+}
+
+/// Bluetooth collections first, then by the shown name ignoring case.
+pub fn display_before(a: idi.core.DeviceInfo, b: idi.core.DeviceInfo) -> bool {
+    if a.is_bluetooth != b.is_bluetooth { return a.is_bluetooth }
+    std.text.lower(a.display()) < std.text.lower(b.display())
+}
+
+/// Whether a collection kind is a touch surface.
+pub fn is_touch_kind(kind: str) -> bool { kind.starts_with("Touch Screen") }
+
+/// The keys of a combination in the order to send them: modifiers down (Ctrl, Alt, Shift, Win), the key down and up,
+/// modifiers up in reverse.
+pub fn combo_keys(m: idi.core.Modifiers, vk: u16) -> Vec<KeyStroke> {
+    let held: Vec<u16> = []
+    if m.ctrl { held.push(0x11) }
+    if m.alt { held.push(0x12) }
+    if m.shift { held.push(0x10) }
+    if m.win { held.push(0x5B) }
+    let out = [KeyStroke { vk: k, up: false } for k in held]
+    out.push(KeyStroke { vk, up: false })
+    out.push(KeyStroke { vk, up: true })
+    for i in 0..held.len() { out.push(KeyStroke { vk: held[held.len() - 1 - i], up: true }) }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub struct KeyStroke { pub vk: u16, pub up: bool }
+
+/// Wheel units for `notches` (positive up): 120 per notch, rounded; 0 when it is not a number.
+pub fn wheel_units(notches: f64) -> i32 {
+    let units = notches * 120.0
+    if units != units { return 0 }
+    if units >= 2_000_000_000.0 { return 2_000_000_000 }
+    if units <= -2_000_000_000.0 { return -2_000_000_000 }
+    (if units < 0.0 { units - 0.5 } else { units + 0.5 }).to_i32()
+}
