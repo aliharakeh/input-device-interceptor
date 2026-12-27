@@ -44,6 +44,10 @@ blood build idi.app.main --emit-ir --target x86_64-pc-windows-msvc -o target/ir-
 That proves types, code generation, and the shim's hook, sending, tray and sign-out handling in Wine. It does not
 prove linking with the Microsoft tools, or behavior with real devices, Bluetooth and HidHide.
 
+`.github/workflows/blood.yml` does the checks, tests and builds on Linux and Windows for each push that touches the
+rewrite, starts the app on both, and keeps the programs and a screenshot as artifacts of the run. Its Blood version and
+checksums must follow `blood/workspace.blood`.
+
 ## Layout
 
 ```

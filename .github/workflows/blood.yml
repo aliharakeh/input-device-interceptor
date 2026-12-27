@@ -1,0 +1,211 @@
+name: Blood builds
+
+# Checks, tests and builds the Blood version of the app (blood/) for Linux and Windows, starts it once on each, and
+# keeps the results as artifacts of the run. The Rust app in rust/ isn't built here.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "blood/**"
+      - "packaging/linux/**"
+      - "tools/build-blood.sh"
+      - "tools/Build-Blood.ps1"
+      - ".github/workflows/blood.yml"
+  pull_request:
+    paths:
+      - "blood/**"
+      - "packaging/linux/**"
+      - "tools/build-blood.sh"
+      - "tools/Build-Blood.ps1"
+      - ".github/workflows/blood.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in step with blood/workspace.blood. The checksums are those of the release's SHA256SUMS.txt.
+  BLOOD_VERSION: "0.0.25"
+  BLOOD_LINUX_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+  BLOOD_WINDOWS_SHA256: 5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
+  WGPU_VERSION: "29.0.1.1"
+  WGPU_SHA256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+  # Blood's default needs AVX2, and the builds should also start on older processors.
+  BLOOD_CPU: x86-64
+
+jobs:
+  linux:
+    name: Linux
+    # Pull requests from this repository are covered by the push to their branch.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # The build needs a C library at least as new as this system's (glibc 2.39).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Clang, libraries and a software Vulkan driver
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-19 lld-19 \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
+            mesa-vulkan-drivers xvfb xdotool imagemagick fonts-dejavu-core
+
+      - name: Install Blood and wgpu-native
+        run: |
+          cd "$RUNNER_TEMP"
+          fetch() { curl -fsSL --retry 3 -o "$2" "$1"; echo "$3  $2" | sha256sum --check; }
+          fetch "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz" \
+            blood.tar.gz "$BLOOD_LINUX_SHA256"
+          fetch "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU_VERSION/wgpu-linux-x86_64-release.zip" \
+            wgpu.zip "$WGPU_SHA256"
+          mkdir blood wgpu
+          tar -xzf blood.tar.gz -C blood
+          unzip -q wgpu.zip -d wgpu
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "WGPU_NATIVE=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
+
+      - name: Lint
+        working-directory: blood
+        run: blood lint
+
+      - name: Check, test and build
+        run: tools/build-blood.sh
+
+      - name: Start the app
+        run: |
+          app=blood/target/linux/input-device-interceptor
+          cat > "$RUNNER_TEMP/start.sh" <<'EOF'
+          set -eu
+          "$1" --demo & pid=$!
+          for _ in $(seq 30); do
+            if xdotool search --onlyvisible --name "Input Device Interceptor" >/dev/null 2>&1; then
+              sleep 3
+              import -window root "$2"
+              kill -0 "$pid" || { echo "::error::The app ended by itself."; exit 1; }
+              kill "$pid"
+              exit 0
+            fi
+            kill -0 "$pid" || { echo "::error::The app ended before its window opened."; exit 1; }
+            sleep 1
+          done
+          echo "::error::No window opened."
+          kill "$pid"
+          exit 1
+          EOF
+          xvfb-run -a -s "-screen 0 1280x860x24" sh "$RUNNER_TEMP/start.sh" "$app" "$RUNNER_TEMP/linux.png"
+
+      - name: Pack
+        run: |
+          cp packaging/linux/70-input-device-interceptor.rules blood/target/linux/
+          # A tar file keeps the program executable; artifacts don't.
+          tar -czf "$RUNNER_TEMP/input-device-interceptor-linux-x86_64.tar.gz" -C blood/target \
+            --transform 's,^linux,input-device-interceptor,' linux
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: input-device-interceptor-linux-x86_64
+          path: ${{ runner.temp }}/input-device-interceptor-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: screenshot-linux
+          path: ${{ runner.temp }}/linux.png
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          curl.exe -fsSL --retry 3 -o $zip "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'The download failed.' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:BLOOD_WINDOWS_SHA256) { throw 'Wrong checksum.' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+
+      - name: Set up the Visual Studio tools
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'No Visual Studio with the C++ tools.' }
+          $before = $env:PATH -split ';'
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH -split ';' | Where-Object { $_ -and $_ -notin $before } >> $env:GITHUB_PATH
+          foreach ($name in 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
+
+      - name: Test the Win32 shim
+        working-directory: blood
+        run: |
+          New-Item -ItemType Directory -Force target | Out-Null
+          & "$env:ProgramFiles\LLVM\bin\clang.exe" -std=c23 -O2 -Wall -Wextra platform/win/idi_test.c -o target/idi_test.exe `
+            -lhid -lcfgmgr32 -lole32 -luuid -lshell32 -luser32 -ladvapi32
+          if ($LASTEXITCODE -ne 0) { throw 'The shim does not compile.' }
+          & target/idi_test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'The shim test failed.' }
+
+      - name: Check, test and build
+        if: success() || failure()
+        run: tools/Build-Blood.ps1
+
+      - name: Start the app
+        run: |
+          $app = Start-Process blood/target/InputDeviceInterceptor.exe -ArgumentList '--demo' -PassThru
+          $null = $app.Handle
+          foreach ($i in 1..30) {
+            Start-Sleep 1
+            $app.Refresh()
+            if ($app.HasExited) { throw "The app ended with code $($app.ExitCode) before its window opened." }
+            if ($app.MainWindowHandle -ne 0) { break }
+          }
+          if ($app.MainWindowHandle -eq 0) { $app.Kill(); throw 'No window opened.' }
+          Start-Sleep 5
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = [Drawing.Bitmap]::new($size.Width, $size.Height)
+          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $size.Size)
+          $picture.Save("$env:RUNNER_TEMP\windows.png")
+          $app.Refresh()
+          if ($app.HasExited) { throw "The app ended by itself with code $($app.ExitCode)." }
+          $app.Kill()
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: input-device-interceptor-windows-x86_64
+          path: blood/target/InputDeviceInterceptor.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: screenshot-windows
+          path: ${{ runner.temp }}/windows.png
+          if-no-files-found: ignore
