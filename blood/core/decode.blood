@@ -1,0 +1,665 @@
+/// Keyboard, mouse and HID decoding.
+///
+/// The `Decoder` owns one entry per input collection (its `DeviceInfo`, `HidLayout` and `DecodeState`) and turns raw
+/// data into `InputEvent`s plus `RawKey` notifications for the key blocker. HID reports are parsed by the
+/// `HidParser` service: the platform provides it with `HidP_GetUsagesEx` / `HidP_GetUsageValue`, tests fake it.
+namespace idi.core
+
+/// `RI_KEY_BREAK`: key up.
+pub const RI_KEY_BREAK: u16 = 0x01
+/// `RI_KEY_E0`: extended scan code.
+pub const RI_KEY_E0: u16 = 0x02
+/// `MOUSE_MOVE_ABSOLUTE`.
+pub const MOUSE_MOVE_ABSOLUTE: u16 = 0x01
+/// `RI_MOUSE_WHEEL`.
+pub const RI_MOUSE_WHEEL: u16 = 0x0400
+/// `RI_MOUSE_HWHEEL`.
+pub const RI_MOUSE_HWHEEL: u16 = 0x0800
+
+/// Drag distance (relative mouse units) below which a left press and release is a click.
+pub const DRAG_THRESHOLD_RELATIVE: i32 = 15
+/// Drag distance (absolute 0..65535 units) below which an absolute press and release is a tap.
+pub const DRAG_THRESHOLD_ABSOLUTE: i32 = 600
+
+/// `RAWKEYBOARD` fields the decoder needs.
+@derive(Copy, Eq, Show)
+pub struct KeyboardData {
+    pub make_code: u16 = 0
+    pub flags: u16 = 0
+    pub vk: u16 = 0
+}
+
+/// `RAWMOUSE` fields the decoder needs.
+@derive(Copy, Eq, Show)
+pub struct MouseData {
+    /// `usFlags`.
+    pub flags: u16 = 0
+    /// `usButtonFlags`.
+    pub buttons: u16 = 0
+    /// `usButtonData` as signed: the wheel delta.
+    pub wheel: i16 = 0
+    /// `lLastX`.
+    pub x: i32 = 0
+    /// `lLastY`.
+    pub y: i32 = 0
+}
+
+/// One input value capability (`HIDP_VALUE_CAPS`, only the fields the decoder uses).
+@derive(Copy, Eq, Show)
+pub struct ValueCap {
+    pub report_id: u8 = 0
+    pub usage_page: u16 = 0
+    pub link_collection: u16 = 0
+    /// `NotRange.Usage` or `Range.UsageMin`.
+    pub usage_min: u16 = 0
+    /// `Range.UsageMax`; the same as `usage_min` when the cap is not a range.
+    pub usage_max: u16 = 0
+    pub logical_min: i32 = 0
+    pub logical_max: i32 = 0
+    pub bit_size: u16 = 0
+    pub report_count: u16 = 1
+    pub is_absolute: bool = false
+}
+
+/// What the decoder needs to know about a collection's reports, read once from its preparsed data.
+@derive(Eq, Show)
+pub struct HidLayout {
+    /// Top-level collection page and usage (`HIDP_CAPS`).
+    pub usage_page: u16 = 0
+    pub usage: u16 = 0
+    /// `HidP_MaxUsageListLength` (the platform caps it at 512); 0 means no buttons.
+    pub max_usages: u32 = 0
+    pub value_caps: Vec<ValueCap> = []
+}
+
+/// Logical range of the X axis, for the swipe threshold: from the first Generic Desktop X cap when its logical
+/// maximum is positive, else 1000.
+pub fn HidLayout.touch_range(l: HidLayout) -> i32 {
+    for c in l.value_caps {
+        if c.usage_page == 0x01 && c.usage_min == 0x30 {
+            return if c.logical_max > 0 { c.logical_max.wrapping_sub(c.logical_min) } else { 1000 }
+        }
+    }
+    1000
+}
+
+/// A HID usage.
+@derive(Copy, Eq, Hash, Show)
+pub struct HidUsage { pub page: u16, pub usage: u16 }
+
+/// Parses input reports with the preparsed data of the device they came from.
+pub service HidParser {
+    /// Appends the buttons currently pressed in `report` (`HidP_GetUsagesEx` with at most `max_usages` entries).
+    /// False if the report could not be parsed.
+    fn usages(device: DeviceId, report: [u8], max_usages: u32, mut out: Vec<HidUsage>) -> bool;
+    /// The raw (unsigned) value of `usage` described by `cap` (`HidP_GetUsageValue` with the cap's page and link
+    /// collection), or `.None` if it is not in this report.
+    fn usage_value(device: DeviceId, cap: ValueCap, usage: u16, report: [u8]) -> Option<u32>;
+}
+
+/// A device produced a virtual-key down or up (keyboards, and media keys Windows maps to keys). Feed these to
+/// `KeyBlocker.note_raw` before running mappings on the events of the same call.
+@derive(Copy, Eq, Show)
+pub struct RawKey { pub device: DeviceId, pub vk: u16, pub down: bool }
+
+/// What decoder calls produced; `clear` it between calls to reuse the allocations.
+pub struct DecodeOutput {
+    pub events: Vec<InputEvent> = []
+    pub raw_keys: Vec<RawKey> = []
+}
+
+pub fn DecodeOutput.clear(mut o: DecodeOutput) {
+    o.events.clear()
+    o.raw_keys.clear()
+}
+
+// ---------------------------------------------------------------------------------------------- helpers
+
+/// What did the movement: a finger on a touch screen (or touch emulated with absolute pointer moves), or a mouse drag.
+@derive(Copy, Eq, Show)
+pub enum Pointer { Touch, Mouse }
+
+/// A recognised drag or swipe.
+@derive(Eq, Show)
+pub struct Gesture {
+    /// tap, up, down, left or right (see `idi.core.triggers.gesture`).
+    pub id: str
+    pub name: str
+    pub behavior: str
+    /// `Δ {dx}, {dy}`.
+    pub delta: str
+}
+
+pub fn Gesture.is_tap(g: Gesture) -> bool { g.id == "tap" }
+
+/// Classifies a movement: a tap or click below `threshold` on both axes, else the dominant direction (vertical wins
+/// ties).
+pub fn describe_gesture(dx: i32, dy: i32, threshold: i32, pointer: Pointer) -> Gesture {
+    let delta = "Δ $dx, $dy"
+    let ax = abs64(dx)
+    let ay = abs64(dy)
+    let t = threshold.to_i64()
+    if ax < t && ay < t {
+        return match pointer {
+            .Touch => Gesture {
+                id: "tap", name: "Tap", delta
+                behavior: "Taps the screen where the finger touched — acts like a left click there"
+            }
+            .Mouse => Gesture { id: "tap", name: "Click", delta, behavior: "Left click" }
+        }
+    }
+    let id = if ay >= ax { if dy < 0 { "up" } else { "down" } } else if dx < 0 { "left" } else { "right" }
+    if pointer == .Mouse {
+        return Gesture {
+            name: "Drag $id"
+            behavior: "Left-button drag $id: moves or selects whatever is under the cursor"
+            id, delta
+        }
+    }
+    let behavior = match id {
+        "up" => "Finger swiped up: scrolls the content down (next item/video in feeds)"
+        "down" => "Finger swiped down: scrolls the content up (previous item/video)"
+        "left" => "Finger swiped left: scrolls right / next page or photo"
+        _ => "Finger swiped right: scrolls left / previous page or photo"
+    }
+    Gesture { name: "Swipe $id", behavior, id, delta }
+}
+
+priv fn abs64(x: i32) -> i64 { if x < 0 { -x.to_i64() } else { x.to_i64() } }
+
+/// The value of a raw HID field: sign-extended from `bit_size` bits when the cap's logical minimum is negative, else
+/// its 32 bits reinterpreted.
+pub fn to_signed(raw: u32, logical_min: i32, bit_size: u16) -> i32 {
+    let bits: i64 = if logical_min < 0 && bit_size > 0 && bit_size < 32 { bit_size.to_i64() } else { 32 }
+    let value = raw.to_i64()
+    let span: i64 = 1 << bits
+    let low = value % span
+    if bits < 32 && low < span / 2 { return wrap_i32(value) }
+    if low >= span / 2 { (low - span).to_i32() } else { low.to_i32() }
+}
+
+/// The low 32 bits of a non-negative value below 2^32 as signed.
+priv fn wrap_i32(x: i64) -> i32 { if x >= 0x8000_0000 { (x - 0x1_0000_0000).to_i32() } else { x.to_i32() } }
+
+/// A mouse button flag of `RAWMOUSE`.
+priv struct MouseFlag { flag: u16, name: str, up: bool, behavior: str }
+
+priv const MOUSE_FLAGS: [MouseFlag; 10] = [
+    MouseFlag { flag: 0x0001, name: "Left button", up: false, behavior: "Primary click (select / activate); held + moved = drag" },
+    MouseFlag { flag: 0x0002, name: "Left button", up: true, behavior: "Ends the click / drag" },
+    MouseFlag { flag: 0x0004, name: "Right button", up: false, behavior: "Opens the context menu (on release)" },
+    MouseFlag { flag: 0x0008, name: "Right button", up: true, behavior: "Opens the context menu" },
+    MouseFlag { flag: 0x0010, name: "Middle button", up: false, behavior: "Opens links in a new tab; auto-scroll in browsers" },
+    MouseFlag { flag: 0x0020, name: "Middle button", up: true, behavior: "Ends the middle click" },
+    MouseFlag { flag: 0x0040, name: "X1 (Back) button", up: false, behavior: "Navigates back (browsers, File Explorer)" },
+    MouseFlag { flag: 0x0080, name: "X1 (Back) button", up: true, behavior: "Ends the back click" },
+    MouseFlag { flag: 0x0100, name: "X2 (Forward) button", up: false, behavior: "Navigates forward (browsers, File Explorer)" },
+    MouseFlag { flag: 0x0200, name: "X2 (Forward) button", up: true, behavior: "Ends the forward click" },
+]
+
+// ---------------------------------------------------------------------------------------------- state
+
+/// One HID value field of a device.
+@derive(Copy, Eq, Hash)
+priv struct ValueKey { report_id: u8, page: u16, usage: u16, link: u16 }
+
+/// The buttons pressed in the last report of a report id, in report order.
+priv struct PressedReport { report_id: u8, pressed: Vec<HidUsage> }
+
+@derive(Copy)
+priv struct Point { x: i32 = 0, y: i32 = 0 }
+
+/// Per-device decode state.
+priv struct DecodeState {
+    /// Virtual keys currently down, to recognise auto-repeat.
+    pressed_keys: Set<u16> = Set.new()
+    pressed_reports: Vec<PressedReport> = []
+    last_values: Map<ValueKey, i32> = Map.new()
+    touch: Point = Point {}
+    touch_start: Point = Point {}
+    dragging: bool = false
+    /// Relative movement since the left button went down.
+    drag: Point = Point {}
+    /// Last absolute pointer position, and where the left button went down.
+    abs: Point = Point {}
+    abs_start: Point = Point {}
+    /// Non-movement events emitted for this device.
+    event_count: u64 = 0
+}
+
+priv struct DeviceEntry {
+    id: DeviceId
+    info: DeviceInfo
+    hid: Option<HidLayout>
+    state: DecodeState = DecodeState {}
+}
+
+/// Where and when the events of one call come from.
+@derive(Copy)
+priv struct Source { device: DeviceId, time: EventTime }
+
+/// Stamps an event, counts it unless it is movement, and appends it.
+priv fn DecodeState.emit(mut s: DecodeState, src: Source, move e: InputEvent, mut out: DecodeOutput) {
+    if !e.is_movement { s.event_count += 1 }
+    e.device = src.device
+    e.time = src.time
+    out.events.push(e)
+}
+
+/// Decodes raw input into events. The injected pseudo-device (`DeviceId.injected()`) is always present.
+pub struct Decoder {
+    priv entries: Vec<DeviceEntry>
+    /// Upper-cased paths of collections read directly; raw HID input for them is ignored.
+    priv direct_paths: Set<str>
+}
+
+pub fn Decoder.new() -> Decoder {
+    Decoder {
+        entries: [DeviceEntry { id: DeviceId.injected(), info: DeviceInfo.injected(), hid: .None }]
+        direct_paths: Set.new()
+    }
+}
+
+priv fn Decoder.index(d: Decoder, id: DeviceId) -> Option<u64> { d.entries.find_index { e => e.id == id } }
+
+/// Registers a device, or replaces it with a fresh state. `hid` is its layout when preparsed data is available.
+pub fn Decoder.add_device(mut d: Decoder, id: DeviceId, move info: DeviceInfo, move hid: Option<HidLayout>) {
+    d.entries.retain { e => e.id != id }
+    d.entries.push(DeviceEntry { id, info, hid })
+}
+
+/// Forgets a device and its state. The injected device cannot be removed.
+pub fn Decoder.remove_device(mut d: Decoder, id: DeviceId) {
+    if !id.is_injected() { d.entries.retain { e => e.id != id } }
+}
+
+pub fn Decoder.contains(d: Decoder, id: DeviceId) -> bool { d.index(id).is_some() }
+
+pub fn Decoder.device(d: Decoder, id: DeviceId) -> Option<DeviceInfo> {
+    let i = d.index(id)?
+    .Some(d.entries[i].info.clone())
+}
+
+/// Every known device id, the injected one included.
+pub fn Decoder.device_ids(d: Decoder) -> Vec<DeviceId> { [e.id for e in d.entries] }
+
+/// Sets the PnP container once it is known.
+pub fn Decoder.set_container(mut d: Decoder, id: DeviceId, container: Option<Guid>) {
+    if d.index(id) is .Some(i) { d.entries[i].info.container_id = container }
+}
+
+/// Replaces a placeholder name with the real one.
+pub fn Decoder.set_name(mut d: Decoder, id: DeviceId, name: str) {
+    if d.index(id) is .Some(i) {
+        d.entries[i].info.name = name.clone()
+        d.entries[i].info.name_is_fallback = false
+    }
+}
+
+/// The HID layout of a device, if it has one.
+pub fn Decoder.layout(d: Decoder, id: DeviceId) -> Option<HidLayout> {
+    let i = d.index(id)?
+    d.entries[i].hid.clone()
+}
+
+/// Non-movement events emitted for a device since it was added or counts were reset.
+pub fn Decoder.event_count(d: Decoder, id: DeviceId) -> u64 {
+    if d.index(id) is .Some(i) { d.entries[i].state.event_count } else { 0 }
+}
+
+pub fn Decoder.reset_event_counts(mut d: Decoder) {
+    for i in 0..d.entries.len() { d.entries[i].state.event_count = 0 }
+}
+
+/// From now on `hid_input` from this path is ignored because the app reads the collection directly. Paths match
+/// case-insensitively.
+pub fn Decoder.set_direct_path(mut d: Decoder, path: str) { let _ = d.direct_paths.insert(std.text.upper(path)) }
+
+pub fn Decoder.clear_direct_path(mut d: Decoder, path: str) { let _ = d.direct_paths.remove(std.text.upper(path)) }
+
+pub fn Decoder.is_direct_path(d: Decoder, path: str) -> bool { d.direct_paths.contains(std.text.upper(path)) }
+
+// ---------------------------------------------------------------------------------------------- keyboard
+
+/// Decodes a `RAWKEYBOARD`. Unknown devices are ignored.
+pub fn Decoder.keyboard(mut d: Decoder, id: DeviceId, now: EventTime, data: KeyboardData, mut out: DecodeOutput) {
+    let vk = data.vk
+    if vk == 0xFF { return } // fake key that is part of an escaped scan-code sequence
+    let .Some(i) = d.index(id) else { return }
+    let up = data.flags & RI_KEY_BREAK != 0
+    let repeat = false
+    if up {
+        let _ = d.entries[i].state.pressed_keys.remove(vk)
+    } else {
+        repeat = !d.entries[i].state.pressed_keys.insert(vk)
+    }
+    out.raw_keys.push(RawKey { device: id, vk, down: !up })
+
+    let info = idi.core.tables.key_describe(vk)
+    let extended = if data.flags & RI_KEY_E0 != 0 { "E0 " } else { "" }
+    let is_modifier = (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)
+    d.entries[i].state.emit(Source { device: id, time: now }, InputEvent {
+        action: if up { "Released" } else if repeat { "Held (auto-repeat)" } else { "Pressed" }
+        name: info.name.clone()
+        code: "VK 0x${hex2(vk)} · scan $extended${hex2(data.make_code)}"
+        behavior: info.behavior.clone()
+        details: "flags=0x${idi.core.text.hex(data.flags.to_u64(), 1)}"
+        is_minor: up || repeat
+        is_applied: !up && !is_modifier
+        trigger_id: if up || repeat { .None } else { .Some(idi.core.triggers.key(vk)) }
+    }, mut out)
+}
+
+priv fn hex2(x: u16) -> str { idi.core.text.hex(x.to_u64(), 2) }
+
+// ---------------------------------------------------------------------------------------------- mouse
+
+/// Decodes a `RAWMOUSE`. Unknown devices are ignored.
+pub fn Decoder.mouse(mut d: Decoder, id: DeviceId, now: EventTime, data: MouseData, mut out: DecodeOutput) {
+    let .Some(i) = d.index(id) else { return }
+    let src = Source { device: id, time: now }
+    let raw_text = "flags=0x${idi.core.text.hex(data.flags.to_u64(), 1)} buttons=0x${idi.core.text.hex(data.buttons.to_u64(), 4)} x=${data.x} y=${data.y}"
+    d.entries[i].state.pointer_move(src, data, raw_text, mut out)
+    for f in MOUSE_FLAGS {
+        if data.buttons & f.flag != 0 { d.entries[i].state.mouse_button(src, data, f, raw_text, mut out) }
+    }
+    if data.buttons & RI_MOUSE_WHEEL != 0 {
+        let up = data.wheel > 0
+        let dir = if up { "up" } else { "down" }
+        let notches = idi.core.text.fixed(data.wheel.to_i64().abs().to_f64() / 120.0, 2)
+        d.entries[i].state.emit(src, InputEvent {
+            action: "Scroll $dir"
+            name: "Mouse wheel"
+            code: "WHEEL ${idi.core.text.signed_no_zero(data.wheel.to_i64())}"
+            behavior: "Scrolls the content under the cursor $dir ($notches notch; 1 notch ≈ 3 lines)"
+            details: raw_text.clone()
+            is_applied: true
+            trigger_id: .Some(idi.core.triggers.wheel(up))
+        }, mut out)
+    }
+    if data.buttons & RI_MOUSE_HWHEEL != 0 {
+        let right = data.wheel > 0
+        let dir = if right { "right" } else { "left" }
+        d.entries[i].state.emit(src, InputEvent {
+            action: "Scroll $dir"
+            name: "Horizontal wheel"
+            code: "HWHEEL ${idi.core.text.signed_no_zero(data.wheel.to_i64())}"
+            behavior: "Scrolls the content under the cursor $dir"
+            details: raw_text
+            is_applied: true
+            trigger_id: .Some(idi.core.triggers.hwheel(right))
+        }, mut out)
+    }
+}
+
+/// Tracks the pointer and reports the movement of one mouse packet.
+priv fn DecodeState.pointer_move(mut s: DecodeState, src: Source, data: MouseData, raw_text: str, mut out: DecodeOutput) {
+    let absolute = data.flags & MOUSE_MOVE_ABSOLUTE != 0
+    if absolute {
+        s.abs = Point { x: data.x, y: data.y }
+    } else if s.dragging {
+        s.drag = Point { x: s.drag.x.wrapping_add(data.x), y: s.drag.y.wrapping_add(data.y) }
+    }
+    if data.x == 0 && data.y == 0 { return }
+    s.emit(src, if absolute {
+        InputEvent {
+            action: "Move"
+            name: "Pointer position (absolute)"
+            code: "ABS ${data.x}, ${data.y}"
+            behavior: "Moves the cursor to an exact point — typical of touch/tablet emulation"
+            details: raw_text.clone()
+            is_movement: true
+        }
+    } else {
+        InputEvent {
+            action: "Move"
+            name: "Mouse move"
+            code: delta_text(data.x, data.y)
+            behavior: "Moves the cursor"
+            details: raw_text.clone()
+            is_movement: true
+            is_relative: true
+            dx: data.x
+            dy: data.y
+        }
+    }, mut out)
+}
+
+/// Reports one button flag. A left release that ends a drag is reported as the drag gesture instead.
+priv fn DecodeState.mouse_button(
+    mut s: DecodeState,
+    src: Source,
+    data: MouseData,
+    f: MouseFlag,
+    raw_text: str,
+    mut out: DecodeOutput,
+) {
+    let code = "RI_MOUSE 0x${idi.core.text.hex(f.flag.to_u64(), 4)}"
+    let click = ""
+    if f.flag == 0x0001 {
+        s.dragging = true
+        s.drag = Point {}
+        s.abs_start = s.abs
+    } else if f.flag == 0x0002 && s.dragging {
+        s.dragging = false
+        let absolute = data.flags & MOUSE_MOVE_ABSOLUTE != 0
+        let g = if absolute {
+            describe_gesture(
+                s.abs.x.wrapping_sub(s.abs_start.x), s.abs.y.wrapping_sub(s.abs_start.y),
+                DRAG_THRESHOLD_ABSOLUTE, .Touch,
+            )
+        } else {
+            describe_gesture(s.drag.x, s.drag.y, DRAG_THRESHOLD_RELATIVE, .Mouse)
+        }
+        if !g.is_tap() {
+            s.emit(src, InputEvent {
+                action: "Drag gesture"
+                name: g.name.clone()
+                code
+                behavior: g.behavior.clone()
+                details: "${g.delta} · $raw_text"
+                is_applied: true
+                trigger_id: .Some(idi.core.triggers.gesture(absolute, g.id))
+            }, mut out)
+            return
+        }
+        click = " — click"
+    }
+    s.emit(src, InputEvent {
+        action: if f.up { "Released$click" } else { "Pressed" }
+        name: f.name.clone()
+        code
+        behavior: f.behavior.clone()
+        details: raw_text.clone()
+        is_minor: f.up
+        is_applied: !f.up
+        trigger_id: if f.up { .None } else { .Some(idi.core.triggers.mouse(f.flag)) }
+    }, mut out)
+}
+
+// ---------------------------------------------------------------------------------------------- HID
+
+/// Decodes a `RAWHID` block from Raw Input: `dwSizeHid` (u32 LE), `dwCount` (u32 LE), then the reports. Ignored when
+/// the device is unknown or read directly (see `Decoder.set_direct_path`).
+pub fn Decoder.hid_input(mut d: Decoder, id: DeviceId, now: EventTime, data: [u8], mut out: DecodeOutput) needs { HidParser } {
+    let r = std.bytes.Reader.new(data)
+    let .Some(size) = r.u32_le() else { return }
+    let .Some(count) = r.u32_le() else { return }
+    let .Some(i) = d.index(id) else { return }
+    if size == 0 || d.is_direct_path(d.entries[i].info.path) { return }
+    for _ in 0..count {
+        let .Some(report) = r.take(size.to_u64()) else { return }
+        d.hid_report(id, now, report, mut out)
+    }
+}
+
+/// Decodes one input report (also used for reports read directly from a hidden collection).
+pub fn Decoder.hid_report(mut d: Decoder, id: DeviceId, now: EventTime, report: [u8], mut out: DecodeOutput) needs { HidParser } {
+    let .Some(i) = d.index(id) else { return }
+    let src = Source { device: id, time: now }
+    let hex = idi.core.text.hex_bytes(report)
+    let report_id: u8 = if report.is_empty() { 0 } else { report[0] }
+    let raw_event = InputEvent { action: "Report", code: "Report ID $report_id", details: hex.clone() }
+    let layout = d.entries[i].hid.clone()
+    if report.is_empty() || layout.is_none() {
+        raw_event.name = "Raw HID report"
+        raw_event.behavior = "Unknown — no HID descriptor available"
+        d.entries[i].state.emit(src, raw_event, mut out)
+        return
+    }
+    let parsed = d.entries[i].state.parse_report(id, layout ?? HidLayout {}, report)
+    let .Some(p) = parsed else {
+        raw_event.name = "Unparsed HID report"
+        raw_event.behavior = "Not described by the device's HID descriptor — Windows ignores it"
+        d.entries[i].state.emit(src, raw_event, mut out)
+        return
+    }
+    let value_text = std.text.join([
+        "${idi.core.tables.usage_describe(v.usage.page, v.usage.usage).name}=${v.value}" for v in p.values
+    ], "  ")
+    let details = if value_text.is_empty() { hex.clone() } else { "$hex  |  $value_text" }
+    let emitted_before = out.events.len()
+    let range = (layout ?? HidLayout {}).touch_range()
+    d.entries[i].state.diff_buttons(src, report_id, p.pressed, range, details, mut out)
+    d.entries[i].state.report_values(src, p.values, details, mut out)
+    let moved = p.values.find_index { v => v.changed && idi.core.tables.is_movement(v.usage.page, v.usage.usage) }
+    if out.events.len() == emitted_before && moved.is_some() {
+        let kind = d.entries[i].info.kind.clone()
+        d.entries[i].state.emit(src, InputEvent {
+            action: "Move"
+            name: "$kind movement"
+            code: value_text
+            behavior: "Position/axis update"
+            details: hex
+            is_movement: true
+        }, mut out)
+    }
+}
+
+@derive(Copy)
+priv struct ReportValue { usage: HidUsage, value: i32, changed: bool, absolute: bool }
+
+priv struct ParsedReport { pressed: Vec<HidUsage>, values: Vec<ReportValue> }
+
+/// The buttons (in parser order, without duplicates) and values of a report, or `.None` if nothing in it could be
+/// parsed. Remembers the values and the touch position.
+priv fn DecodeState.parse_report(
+    mut s: DecodeState,
+    id: DeviceId,
+    layout: HidLayout,
+    report: [u8],
+) -> Option<ParsedReport> needs { HidParser } {
+    let p = ParsedReport { pressed: [], values: [] }
+    let parsed = true
+    if layout.max_usages > 0 {
+        let usages: Vec<HidUsage> = []
+        parsed = HidParser.usages(id, report, layout.max_usages, mut usages)
+        if parsed { for u in usages { if !p.pressed.contains(u) { p.pressed.push(u) } } }
+    }
+    for cap in layout.value_caps {
+        if cap.report_id != report[0] || cap.report_count != 1 { continue }
+        for usage in cap.usage_min..=cap.usage_max {
+            let .Some(raw) = HidParser.usage_value(id, cap, usage, report) else { continue }
+            parsed = true
+            let value = to_signed(raw, cap.logical_min, cap.bit_size)
+            let key = ValueKey { report_id: cap.report_id, page: cap.usage_page, usage, link: cap.link_collection }
+            let changed = s.last_values.replace(key, value) != .Some(value)
+            p.values.push(ReportValue {
+                usage: HidUsage { page: cap.usage_page, usage }, value, changed, absolute: cap.is_absolute,
+            })
+        }
+    }
+    if !parsed { return .None }
+    // The first contact's position, for swipe detection.
+    if p.axis(0x30) is .Some(x) { s.touch.x = x }
+    if p.axis(0x31) is .Some(y) { s.touch.y = y }
+    .Some(p)
+}
+
+/// The first value of a Generic Desktop usage.
+priv fn ParsedReport.axis(p: ParsedReport, usage: u16) -> Option<i32> {
+    for v in p.values { if v.usage.page == 0x01 && v.usage.usage == usage { return .Some(v.value) } }
+    .None
+}
+
+priv fn HidUsage.is_touch(u: HidUsage) -> bool { u.page == 0x0D && u.usage == 0x42 }
+
+/// The virtual key Windows makes from a consumer-control usage.
+priv fn HidUsage.media_key(u: HidUsage) -> Option<u16> {
+    if u.page == 0x0C { idi.core.triggers.consumer_to_vk(u.usage) } else { .None }
+}
+
+/// Reports the buttons that changed since the previous report with the same report id. Touch-down only starts a
+/// gesture; the gesture itself is reported (and mappable) when the finger lifts.
+priv fn DecodeState.diff_buttons(
+    mut s: DecodeState,
+    src: Source,
+    report_id: u8,
+    pressed: Vec<HidUsage>,
+    touch_range: i32,
+    details: str,
+    mut out: DecodeOutput,
+) {
+    let previous: Vec<HidUsage> = []
+    for r in s.pressed_reports { if r.report_id == report_id { previous = r.pressed.clone() } }
+    for u in pressed {
+        if previous.contains(u) { continue }
+        if u.is_touch() { s.touch_start = s.touch }
+        if u.media_key() is .Some(vk) { out.raw_keys.push(RawKey { device: src.device, vk, down: true }) }
+        let e = usage_event(u, details)
+        e.action = "Pressed"
+        e.is_applied = idi.core.tables.has_default_action(u.page, u.usage)
+        if u.page != 0x0D { e.trigger_id = .Some(idi.core.triggers.hid(u.page, u.usage)) }
+        s.emit(src, e, mut out)
+    }
+    for u in previous {
+        if pressed.contains(u) { continue }
+        if u.media_key() is .Some(vk) { out.raw_keys.push(RawKey { device: src.device, vk, down: false }) }
+        if u.is_touch() {
+            let threshold = if touch_range / 20 > 10 { touch_range / 20 } else { 10 }
+            let dx = s.touch.x.wrapping_sub(s.touch_start.x)
+            let dy = s.touch.y.wrapping_sub(s.touch_start.y)
+            let g = describe_gesture(dx, dy, threshold, .Touch)
+            s.emit(src, InputEvent {
+                action: "Touch gesture"
+                name: g.name.clone()
+                code: "Digitizer 0x42 (finger lifted)"
+                behavior: g.behavior.clone()
+                details: "${g.delta} · $details"
+                is_applied: true
+                trigger_id: .Some(idi.core.triggers.gesture(true, g.id))
+            }, mut out)
+        } else {
+            let e = usage_event(u, details)
+            e.action = "Released"
+            e.is_minor = true
+            s.emit(src, e, mut out)
+        }
+    }
+    s.pressed_reports.retain { r => r.report_id != report_id }
+    s.pressed_reports.push(PressedReport { report_id, pressed: pressed.clone() })
+}
+
+priv fn usage_event(u: HidUsage, details: str) -> InputEvent {
+    let info = idi.core.tables.usage_describe(u.page, u.usage)
+    InputEvent {
+        name: info.name.clone()
+        code: "${idi.core.tables.page_name(u.page)} 0x${hex2(u.usage)}"
+        behavior: info.behavior.clone()
+        details: details.clone()
+    }
+}
+
+/// Reports non-movement values: relative ones when non-zero, absolute ones when they change.
+priv fn DecodeState.report_values(mut s: DecodeState, src: Source, values: Vec<ReportValue>, details: str, mut out: DecodeOutput) {
+    for v in values {
+        let u = v.usage
+        let matters = if v.absolute { v.changed } else { v.value != 0 }
+        if !matters || idi.core.tables.is_movement(u.page, u.usage) { continue }
+        let e = usage_event(u, details)
+        e.action = if v.absolute { "Value changed" } else { "Value" }
+        e.code = "${e.code} = ${v.value}"
+        e.is_applied = idi.core.tables.has_default_action(u.page, u.usage)
+        s.emit(src, e, mut out)
+    }
+}

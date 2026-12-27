@@ -1,0 +1,325 @@
+/// The JSON files in `%APPDATA%\InputDeviceInterceptor\`: `mappings.json`, `touch-block.json`, `settings.json` and
+/// `volumes.json`.
+///
+/// The format is the one the C# and Rust apps write (PascalCase names, indented, enums as strings, GUIDs as `D`
+/// strings), so every version reads the others' files. A missing, unreadable or invalid file loads as defaults.
+namespace idi.core
+
+/// Folder name under `%APPDATA%`.
+pub const APP_FOLDER: str = "InputDeviceInterceptor"
+
+/// UI theme choice; `System` follows the Windows light/dark setting.
+@derive(Copy, Eq, Show)
+pub enum Theme { System, Light, Dark }
+
+pub fn Theme.name(t: Theme) -> str {
+    match t {
+        .System => "System"
+        .Light => "Light"
+        .Dark => "Dark"
+    }
+}
+
+/// The theme with this name in any case; anything else means `System`.
+pub fn Theme.from_name(name: str) -> Theme {
+    match std.text.lower(name.trim()) {
+        "light" => .Light
+        "dark" => .Dark
+        _ => .System
+    }
+}
+
+/// Which GPU draws the window. Read at start; a change applies after a restart.
+@derive(Eq, Show)
+pub enum GpuChoice {
+    /// The renderer's automatic choice (the GPU driving the display).
+    Auto
+    /// The power-saving GPU (usually integrated).
+    LowPower
+    /// The high-performance GPU (usually dedicated).
+    HighPerformance
+    /// A specific adapter, by name as Windows reports it.
+    Adapter { name: str }
+}
+
+priv const ADAPTER_PREFIX: str = "Adapter:"
+
+pub fn GpuChoice.to_text(g: GpuChoice) -> str {
+    match g {
+        .Auto => "Auto"
+        .LowPower => "LowPower"
+        .HighPerformance => "HighPerformance"
+        .Adapter { name } => "$ADAPTER_PREFIX$name"
+    }
+}
+
+/// Reads `to_text`'s form; anything unknown or blank means `Auto`.
+pub fn GpuChoice.from_text(text: str) -> GpuChoice {
+    let s = text.trim()
+    if s.starts_with(ADAPTER_PREFIX) {
+        let name = s[ADAPTER_PREFIX.len()..].trim()
+        return if name.is_empty() { .Auto } else { .Adapter { name: name.clone() } }
+    }
+    match std.text.lower(s) {
+        "lowpower" => .LowPower
+        "highperformance" => .HighPerformance
+        _ => .Auto
+    }
+}
+
+/// `settings.json`.
+@derive(Eq, Show)
+pub struct AppSettings {
+    pub close_to_tray: bool = true
+    pub theme: Theme = .System
+    pub reduce_motion: bool = false
+    /// Device keys (`bt:{container}`, `dev:{path}`) moved to the sidebar's "Hidden" section.
+    pub hidden_devices: Vec<str> = []
+    /// Open hidden in the tray on every start, not only when started with Windows.
+    pub start_minimized: bool = false
+    pub gpu: GpuChoice = .Auto
+}
+
+// ---------------------------------------------------------------------------------------------- file forms
+
+/// A JSON string, where any other JSON value reads as "".
+@derive(Eq)
+priv struct LooseText { text: str }
+
+impl std.Json for LooseText {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.text) }
+    fn from_json(bytes: [u8], mut at: u64) -> LooseText fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> LooseText fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' { return LooseText { text: std.json.get_str(bytes, mut at)? } }
+        std.json.skip_value_at(bytes, mut at, depth)?
+        LooseText { text: "" }
+    }
+    fn absent() -> LooseText fails { std.json.Bad } { LooseText { text: "" } }
+}
+
+/// `AppSettings` as saved: the settings added later are left out at their default.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct SettingsJson {
+    close_to_tray: bool = true
+    theme: LooseText = LooseText { text: "System" }
+    reduce_motion: bool = false
+    @std.Json(omit_empty)
+    hidden_devices: Vec<str> = []
+    @std.Json(omit_empty)
+    start_minimized: Option<bool> = .None
+    @std.Json(omit_empty)
+    gpu: Option<LooseText> = .None
+}
+
+/// `MappingRule` as saved.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct RuleJson {
+    id: Option<Guid> = .None
+    device_key: Option<str> = .None
+    device_name: Option<str> = .None
+    trigger_id: Option<str> = .None
+    enabled: bool = true
+    block_default: bool = false
+    scroll_amount: f64 = 3.0
+    ctrl: bool = false
+    alt: bool = false
+    shift: bool = false
+    win: bool = false
+    key_vk: u16 = 0x20
+    operation: MappingOperation = .ScrollDown
+}
+
+/// The JSON of `mappings.json`.
+pub fn rules_to_json(rules: [MappingRule]) -> str {
+    let out: Vec<RuleJson> = []
+    for r in rules {
+        out.push(RuleJson {
+            id: .Some(r.id)
+            device_key: .Some(r.device_key.clone())
+            device_name: .Some(r.device_name.clone())
+            trigger_id: .Some(r.trigger_id.clone())
+            enabled: r.enabled
+            block_default: r.block_default
+            scroll_amount: r.scroll_amount
+            ctrl: r.modifiers.ctrl
+            alt: r.modifiers.alt
+            shift: r.modifiers.shift
+            win: r.modifiers.win
+            key_vk: r.key_vk
+            operation: r.operation
+        })
+    }
+    std.json.encode_pretty(out)
+}
+
+/// Reads `mappings.json`. A rule without an id gets a new one, so rules can always be told apart.
+pub fn rules_from_json(text: str) -> Vec<MappingRule> needs { std.sys.Random } fails { std.json.Bad, std.os.Errno } {
+    let read: Option<Vec<RuleJson>> = std.json.decode(without_bom(text))?
+    let rules: Vec<MappingRule> = []
+    for r in read ?? [] {
+        let id = if r.id is .Some(id) { id } else { Guid.random()? }
+        rules.push(MappingRule {
+            id
+            device_key: r.device_key.clone() ?? ""
+            device_name: r.device_name.clone() ?? ""
+            trigger_id: r.trigger_id.clone() ?? ""
+            enabled: r.enabled
+            block_default: r.block_default
+            scroll_amount: r.scroll_amount
+            modifiers: Modifiers { ctrl: r.ctrl, alt: r.alt, shift: r.shift, win: r.win }
+            key_vk: r.key_vk
+            operation: r.operation
+        })
+    }
+    rules
+}
+
+/// The JSON of `settings.json`.
+pub fn settings_to_json(s: AppSettings) -> str {
+    std.json.encode_pretty(SettingsJson {
+        close_to_tray: s.close_to_tray
+        theme: LooseText { text: s.theme.name() }
+        reduce_motion: s.reduce_motion
+        hidden_devices: s.hidden_devices.clone()
+        start_minimized: if s.start_minimized { .Some(true) } else { .None }
+        gpu: if s.gpu == .Auto { .None } else { .Some(LooseText { text: s.gpu.to_text() }) }
+    })
+}
+
+/// Reads `settings.json`; unknown names and properties are ignored.
+pub fn settings_from_json(text: str) -> AppSettings fails { std.json.Bad } {
+    let read: Option<SettingsJson> = std.json.decode(without_bom(text))?
+    let s = read ?? SettingsJson {}
+    AppSettings {
+        close_to_tray: s.close_to_tray
+        theme: Theme.from_name(s.theme.text)
+        reduce_motion: s.reduce_motion
+        hidden_devices: s.hidden_devices.clone()
+        start_minimized: s.start_minimized ?? false
+        gpu: if s.gpu is .Some(g) { GpuChoice.from_text(g.text) } else { .Auto }
+    }
+}
+
+/// Reads `touch-block.json`.
+pub fn touch_block_from_json(text: str) -> TouchBlockState fails { std.json.Bad } {
+    let read: Option<TouchBlockState> = std.json.decode(without_bom(text))?
+    read ?? TouchBlockState {}
+}
+
+/// Reads `volumes.json`.
+pub fn volumes_from_json(text: str) -> VolumeDefaults fails { std.json.Bad } {
+    let read: Option<VolumeDefaults> = std.json.decode(without_bom(text))?
+    read ?? VolumeDefaults {}
+}
+
+priv fn without_bom(text: str) -> view str { if text.starts_with("\u{feff}") { text[3..] } else { text } }
+
+// ---------------------------------------------------------------------------------------------- store
+
+/// A loaded file: its content, or defaults with the reason when the file could not be used. A file that does not
+/// exist yet has no problem.
+pub struct Loaded<T> {
+    pub value: T
+    pub problem: Option<str> = .None
+}
+
+/// The app's data folder and its files.
+@derive(Eq, Show)
+pub struct Store { pub dir: str }
+
+/// The store in `%APPDATA%\InputDeviceInterceptor`, or `.None` if `APPDATA` is not set.
+pub fn Store.from_env() -> Option<Store> needs { std.sys.Env } {
+    let appdata = std.sys.Env.var("APPDATA")?
+    if appdata.is_empty() { .None } else { .Some(Store { dir: std.path.join(appdata, APP_FOLDER) }) }
+}
+
+pub fn Store.mappings_path(s: Store) -> str { std.path.join(s.dir, "mappings.json") }
+
+pub fn Store.touch_block_path(s: Store) -> str { std.path.join(s.dir, "touch-block.json") }
+
+pub fn Store.settings_path(s: Store) -> str { std.path.join(s.dir, "settings.json") }
+
+pub fn Store.volumes_path(s: Store) -> str { std.path.join(s.dir, "volumes.json") }
+
+/// The file's text; `.None` when it does not exist or can't be read (then with the reason).
+priv fn read_file(path: str) -> Loaded<Option<str>> needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(path)? { return Loaded { value: .None } }
+        Loaded { value: .Some(std.sys.Fs.read_text(path)?) }
+    } catch {
+        std.sys.IoError { .. } => Loaded { value: .None, problem: .Some("$path: unreadable, using defaults") }
+        std.Malformed { .. } => Loaded { value: .None, problem: .Some("$path: not UTF-8, using defaults") }
+    }
+}
+
+priv fn bad_json(path: str, at: u64) -> Option<str> { .Some("$path: invalid JSON at byte $at, using defaults") }
+
+/// Replaces the file atomically, creating the folder if needed.
+priv fn save(path: str, dir: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+pub fn Store.load_mappings(s: Store) -> Loaded<Vec<MappingRule>> needs { std.sys.Fs, std.sys.Random } {
+    let path = s.mappings_path()
+    let file = read_file(path)
+    let .Some(text) = file.value.clone() else { return Loaded { value: [], problem: file.problem.clone() } }
+    try { Loaded { value: rules_from_json(text)? } } catch {
+        std.json.Bad { at, .. } => Loaded { value: [], problem: bad_json(path, at) }
+        std.os.Errno { .. } => Loaded { value: [], problem: .Some("$path: no random ids, using defaults") }
+    }
+}
+
+pub fn Store.save_mappings(s: Store, rules: [MappingRule]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save(s.mappings_path(), s.dir, rules_to_json(rules))?
+}
+
+pub fn Store.load_touch_block(s: Store) -> Loaded<TouchBlockState> needs { std.sys.Fs } {
+    let path = s.touch_block_path()
+    let file = read_file(path)
+    let .Some(text) = file.value.clone() else {
+        return Loaded { value: TouchBlockState {}, problem: file.problem.clone() }
+    }
+    try { Loaded { value: touch_block_from_json(text)? } } catch {
+        std.json.Bad { at, .. } => Loaded { value: TouchBlockState {}, problem: bad_json(path, at) }
+    }
+}
+
+pub fn Store.save_touch_block(s: Store, state: TouchBlockState) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save(s.touch_block_path(), s.dir, std.json.encode_pretty(state))?
+}
+
+pub fn Store.load_settings(s: Store) -> Loaded<AppSettings> needs { std.sys.Fs } {
+    let path = s.settings_path()
+    let file = read_file(path)
+    let .Some(text) = file.value.clone() else {
+        return Loaded { value: AppSettings {}, problem: file.problem.clone() }
+    }
+    try { Loaded { value: settings_from_json(text)? } } catch {
+        std.json.Bad { at, .. } => Loaded { value: AppSettings {}, problem: bad_json(path, at) }
+    }
+}
+
+pub fn Store.save_settings(s: Store, settings: AppSettings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save(s.settings_path(), s.dir, settings_to_json(settings))?
+}
+
+pub fn Store.load_volumes(s: Store) -> Loaded<VolumeDefaults> needs { std.sys.Fs } {
+    let path = s.volumes_path()
+    let file = read_file(path)
+    let .Some(text) = file.value.clone() else {
+        return Loaded { value: VolumeDefaults {}, problem: file.problem.clone() }
+    }
+    try { Loaded { value: volumes_from_json(text)? } } catch {
+        std.json.Bad { at, .. } => Loaded { value: VolumeDefaults {}, problem: bad_json(path, at) }
+    }
+}
+
+pub fn Store.save_volumes(s: Store, volumes: VolumeDefaults) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save(s.volumes_path(), s.dir, std.json.encode_pretty(volumes))?
+}

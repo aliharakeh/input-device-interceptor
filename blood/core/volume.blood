@@ -1,0 +1,51 @@
+/// Default volume of audio devices (`volumes.json`): a level each device is set to when the app starts and
+/// whenever the device connects.
+namespace idi.core
+
+/// The saved default volume of one audio device, keyed by its PnP container (a paired Bluetooth device).
+@derive(Eq, std.Json, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct DeviceVolume {
+    pub container_id: Guid = Guid.nil()
+    pub device_name: str = ""
+    /// Apply `level` on start and on connect.
+    pub enabled: bool = true
+    /// 0.0 to 1.0 (Windows' master volume scalar).
+    pub level: f32 = 0.5
+}
+
+/// Every saved default volume.
+@derive(Eq, std.Json, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct VolumeDefaults { pub devices: Vec<DeviceVolume> = [] }
+
+pub fn VolumeDefaults.find(v: VolumeDefaults, container: Guid) -> Option<u64> {
+    v.devices.find_index { d => d.container_id == container }
+}
+
+/// The level to apply to this device now, if it has an enabled default.
+pub fn VolumeDefaults.level_to_apply(v: VolumeDefaults, container: Guid) -> Option<f32> {
+    let i = v.find(container)?
+    if v.devices[i].enabled { .Some(clamp_level(v.devices[i].level)) } else { .None }
+}
+
+/// The index of `container`'s entry, created (enabled, at `initial`) if missing. A non-empty `name` replaces
+/// the saved one.
+pub fn VolumeDefaults.ensure(mut v: VolumeDefaults, container: Guid, name: str, initial: f32) -> u64 {
+    if v.find(container) is .Some(i) {
+        if !name.is_empty() { v.devices[i].device_name = name.clone() }
+        return i
+    }
+    v.devices.push(DeviceVolume { container_id: container, device_name: name.clone(), level: clamp_level(initial) })
+    v.devices.len() - 1
+}
+
+pub fn VolumeDefaults.remove(mut v: VolumeDefaults, container: Guid) {
+    v.devices.retain { d => d.container_id != container }
+}
+
+/// Clamps to 0..=1; NaN becomes 0.
+pub fn clamp_level(level: f32) -> f32 { if level >= 1.0 { 1.0 } else if level > 0.0 { level } else { 0.0 } }
+
+/// `"42%"`.
+pub fn percent_text(level: f32) -> str { "${(clamp_level(level) * 100.0 + 0.5).to_u32()}%" }

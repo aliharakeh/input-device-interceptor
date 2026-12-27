@@ -1,0 +1,478 @@
+namespace idi.core.decode_tests
+
+priv const DEV: idi.core.DeviceId = idi.core.DeviceId { raw: 42 }
+
+// ---------------------------------------------------------------------------------------------- fake HID parser
+
+/// One scripted report: `[id, b, (page, usage) * b, v, (page, usage, value u16 LE) * v]`. A report whose second byte
+/// is 0xFF can't be parsed.
+priv layer ScriptedParser(): idi.core.HidParser {
+    fn usages(_device: idi.core.DeviceId, report: [u8], _max: u32, mut out: Vec<idi.core.HidUsage>) -> bool {
+        if report[1] == 0xFF { return false }
+        for i in 0..report[1].to_u64() {
+            out.push(idi.core.HidUsage { page: report[2 + i * 2].to_u16(), usage: report[3 + i * 2].to_u16() })
+        }
+        true
+    }
+    fn usage_value(_device: idi.core.DeviceId, cap: idi.core.ValueCap, usage: u16, report: [u8]) -> Option<u32> {
+        if report[1] == 0xFF { return .None }
+        let at = 2 + report[1].to_u64() * 2
+        for i in 0..report[at].to_u64() {
+            let v = at + 1 + i * 4
+            if report[v].to_u16() == cap.usage_page && report[v + 1].to_u16() == usage {
+                return .Some(report[v + 2].to_u32() + report[v + 3].to_u32() * 256)
+            }
+        }
+        .None
+    }
+}
+
+@derive(Copy)
+priv struct Val { page: u8, usage: u8, value: u32 }
+
+priv fn frame(id: u8, buttons: Vec<(u8, u8)>, values: Vec<Val>) -> Vec<u8> {
+    let b: Vec<u8> = [id, buttons.len().to_u8()]
+    for x in buttons {
+        b.push(x.0)
+        b.push(x.1)
+    }
+    b.push(values.len().to_u8())
+    for v in values { b.append_copy([v.page, v.usage, (v.value % 256).to_u8(), (v.value / 256).to_u8()]) }
+    b
+}
+
+priv fn info(kind: str) -> idi.core.DeviceInfo {
+    idi.core.DeviceInfo { path: r"\\?\HID#VID_1&PID_2#x", name: "Dev", kind: kind.clone() }
+}
+
+priv fn cap(page: u16, usage: u16, logical_min: i32, logical_max: i32, bit_size: u16) -> idi.core.ValueCap {
+    idi.core.ValueCap {
+        report_id: 1, usage_page: page, usage_min: usage, usage_max: usage, logical_min, logical_max, bit_size,
+        is_absolute: true,
+    }
+}
+
+priv fn hid_decoder(kind: str, move value_caps: Vec<idi.core.ValueCap>, max_usages: u32) -> idi.core.Decoder {
+    let d = idi.core.Decoder.new()
+    d.add_device(DEV, info(kind), .Some(idi.core.HidLayout { usage_page: 0x0D, usage: 0x04, max_usages, value_caps }))
+    d
+}
+
+priv fn plain_decoder(kind: str) -> idi.core.Decoder {
+    let d = idi.core.Decoder.new()
+    d.add_device(DEV, info(kind), .None)
+    d
+}
+
+priv fn now() -> idi.core.EventTime { idi.core.EventTime { unix_ms: 1 } }
+
+priv fn key(mut d: idi.core.Decoder, vk: u16, flags: u16, make_code: u16) -> idi.core.DecodeOutput {
+    let out = idi.core.DecodeOutput {}
+    d.keyboard(DEV, now(), idi.core.KeyboardData { make_code, flags, vk }, mut out)
+    out
+}
+
+priv fn mouse(mut d: idi.core.Decoder, data: idi.core.MouseData) -> Vec<idi.core.InputEvent> {
+    let out = idi.core.DecodeOutput {}
+    d.mouse(DEV, now(), data, mut out)
+    out.events.clone()
+}
+
+priv fn button(mut d: idi.core.Decoder, buttons: u16) -> Vec<idi.core.InputEvent> {
+    mouse(mut d, idi.core.MouseData { buttons })
+}
+
+priv fn absolute(mut d: idi.core.Decoder, buttons: u16, x: i32, y: i32) -> Vec<idi.core.InputEvent> {
+    mouse(mut d, idi.core.MouseData { flags: idi.core.MOUSE_MOVE_ABSOLUTE, buttons, x, y })
+}
+
+priv fn report(mut d: idi.core.Decoder, bytes: Vec<u8>) -> idi.core.DecodeOutput needs { idi.core.HidParser } {
+    let out = idi.core.DecodeOutput {}
+    d.hid_report(DEV, now(), bytes, mut out)
+    out
+}
+
+/// `action|name|code`.
+priv fn head(e: idi.core.InputEvent) -> str { "${e.action}|${e.name}|${e.code}" }
+
+// ---------------------------------------------------------------------------------------------- helpers
+
+test "to_signed edges" {
+    assert idi.core.to_signed(0xFF, -128, 8) == -1
+    assert idi.core.to_signed(0x80, -128, 8) == -128
+    assert idi.core.to_signed(0x7F, -128, 8) == 127
+    assert idi.core.to_signed(0xFF, 0, 8) == 255 // unsigned cap
+    assert idi.core.to_signed(0x800, -2048, 12) == -2048
+    assert idi.core.to_signed(0xFFF, -2048, 12) == -1
+    assert idi.core.to_signed(0x8000_0000, -1, 32) == -2147483648 // 32-bit: plain reinterpretation
+    assert idi.core.to_signed(0x1, -1, 1) == -1
+    assert idi.core.to_signed(0x1, -1, 0) == 1 // bit size 0: untouched
+    assert idi.core.to_signed(0xFFFF, -1, 16) == -1
+    assert idi.core.to_signed(0x17F, -128, 8) == 0x17F // sign bit clear: untouched
+}
+
+test "gestures in all directions" {
+    let click = idi.core.describe_gesture(3, -4, 15, .Mouse)
+    assert click == idi.core.Gesture { id: "tap", name: "Click", behavior: "Left click", delta: "Δ 3, -4" }
+    let tap = idi.core.describe_gesture(0, 0, 10, .Touch)
+    assert tap.is_tap() && tap.name == "Tap"
+    assert tap.behavior == "Taps the screen where the finger touched — acts like a left click there"
+    // Exactly the threshold is no longer a tap.
+    assert !idi.core.describe_gesture(15, 0, 15, .Mouse).is_tap()
+    assert idi.core.describe_gesture(14, -14, 15, .Mouse).is_tap()
+    let up = idi.core.describe_gesture(0, -20, 10, .Touch)
+    assert up.id == "up" && up.name == "Swipe up"
+    assert up.behavior == "Finger swiped up: scrolls the content down (next item/video in feeds)"
+    let down = idi.core.describe_gesture(0, 20, 10, .Touch)
+    assert down.behavior == "Finger swiped down: scrolls the content up (previous item/video)"
+    let left = idi.core.describe_gesture(-20, 5, 10, .Touch)
+    assert left.behavior == "Finger swiped left: scrolls right / next page or photo"
+    let right = idi.core.describe_gesture(20, 5, 10, .Touch)
+    assert right.behavior == "Finger swiped right: scrolls left / previous page or photo"
+    let drag = idi.core.describe_gesture(20, 5, 10, .Mouse)
+    assert drag.name == "Drag right"
+    assert drag.behavior == "Left-button drag right: moves or selects whatever is under the cursor"
+    // Ties go vertical; no overflow on extreme values.
+    assert idi.core.describe_gesture(30, 30, 10, .Touch).id == "down"
+    assert idi.core.describe_gesture(-30, -30, 10, .Touch).id == "up"
+    assert idi.core.describe_gesture(-2147483648, 0, 10, .Touch).id == "left"
+}
+
+test "layout touch range" {
+    assert idi.core.HidLayout {}.touch_range() == 1000
+    assert idi.core.HidLayout { value_caps: [cap(0x01, 0x30, 0, 4095, 12)] }.touch_range() == 4095
+    assert idi.core.HidLayout { value_caps: [cap(0x01, 0x30, -100, 100, 8)] }.touch_range() == 200
+    assert idi.core.HidLayout { value_caps: [cap(0x01, 0x30, -100, 0, 8)] }.touch_range() == 1000
+    assert idi.core.HidLayout { value_caps: [cap(0x01, 0x31, 0, 50, 8)] }.touch_range() == 1000
+}
+
+// ---------------------------------------------------------------------------------------------- keyboard
+
+test "keyboard press, repeat, release" {
+    let d = plain_decoder("Keyboard")
+    let out = key(mut d, 0xAF, 0x00, 0x30)
+    assert out.raw_keys == [idi.core.RawKey { device: DEV, vk: 0xAF, down: true }]
+    let e = out.events[0].clone()
+    assert head(e) == "Pressed|Volume Up|VK 0xAF · scan 30"
+    assert e.details == "flags=0x0"
+    assert e.is_applied && !e.is_minor && !e.is_movement
+    assert e.trigger_id == .Some("key:AF")
+    assert e.device == DEV && e.time == now()
+
+    let again = key(mut d, 0xAF, 0x00, 0x30)
+    let r = again.events[0].clone()
+    assert r.action == "Held (auto-repeat)"
+    assert r.is_minor && r.is_applied && r.trigger_id.is_none()
+    assert again.raw_keys[0].down
+
+    let released = key(mut d, 0xAF, 0x03, 0x30)
+    let u = released.events[0].clone()
+    assert head(u) == "Released|Volume Up|VK 0xAF · scan E0 30"
+    assert u.details == "flags=0x3"
+    assert u.is_minor && !u.is_applied && u.trigger_id.is_none()
+    assert released.raw_keys == [idi.core.RawKey { device: DEV, vk: 0xAF, down: false }]
+
+    // Pressing again after release is a fresh press.
+    assert key(mut d, 0xAF, 0, 0x30).events[0].action == "Pressed"
+    assert d.event_count(DEV) == 4
+}
+
+test "modifiers and fake keys" {
+    let d = plain_decoder("Keyboard")
+    let modifiers: [u16; 5] = [0x10, 0x11, 0x12, 0xA0, 0xA5]
+    for vk in modifiers {
+        let out = key(mut d, vk, 0, 0x2A)
+        assert !out.events[0].is_applied
+        assert out.events[0].trigger_id.is_some()
+    }
+    assert key(mut d, 0x41, 0, 0x1E).events[0].is_applied
+    let fake = key(mut d, 0xFF, 0, 0x00)
+    assert fake.events.is_empty() && fake.raw_keys.is_empty()
+    // Scan code wider than 2 digits.
+    assert key(mut d, 0x42, 0, 0x130).events[0].code == "VK 0x42 · scan 130"
+}
+
+test "injected and unknown devices" {
+    let d = idi.core.Decoder.new()
+    let out = idi.core.DecodeOutput {}
+    let space = idi.core.KeyboardData { make_code: 0x39, vk: 0x20 }
+    d.keyboard(idi.core.DeviceId.injected(), now(), space, mut out)
+    assert out.events.len() == 1
+    assert out.events[0].device.is_injected()
+    d.remove_device(idi.core.DeviceId.injected())
+    assert d.contains(idi.core.DeviceId.injected())
+    out.clear()
+    d.keyboard(idi.core.DeviceId { raw: 99 }, now(), space, mut out)
+    assert out.events.is_empty()
+}
+
+// ---------------------------------------------------------------------------------------------- mouse
+
+test "mouse move and click" {
+    let d = plain_decoder("Mouse")
+    let moved = mouse(mut d, idi.core.MouseData { x: 5, y: -3 })
+    assert head(moved[0]) == "Move|Mouse move|Δ +5, -3"
+    assert moved[0].details == "flags=0x0 buttons=0x0000 x=5 y=-3"
+    assert moved[0].is_movement && moved[0].is_relative && moved[0].dx == 5 && moved[0].dy == -3
+    assert d.event_count(DEV) == 0
+
+    let down = button(mut d, 0x0001)
+    assert down.len() == 1
+    assert head(down[0]) == "Pressed|Left button|RI_MOUSE 0x0001"
+    assert down[0].trigger_id == .Some("mouse:0001")
+    assert down[0].is_applied && !down[0].is_minor
+    let _ = mouse(mut d, idi.core.MouseData { x: 4, y: 4 })
+    let up = button(mut d, 0x0002)
+    assert up[0].action == "Released — click"
+    assert up[0].behavior == "Ends the click / drag"
+    assert up[0].is_minor && !up[0].is_applied && up[0].trigger_id.is_none()
+}
+
+test "relative drag" {
+    let d = plain_decoder("Mouse")
+    let _ = button(mut d, 0x0001)
+    let _ = mouse(mut d, idi.core.MouseData { x: -10, y: 2 })
+    let _ = mouse(mut d, idi.core.MouseData { x: -10, y: 2 })
+    let out = button(mut d, 0x0002)
+    assert out.len() == 1
+    assert head(out[0]) == "Drag gesture|Drag left|RI_MOUSE 0x0002"
+    assert out[0].details == "Δ -20, 4 · flags=0x0 buttons=0x0002 x=0 y=0"
+    assert out[0].trigger_id == .Some("drag:left")
+    assert out[0].is_applied && !out[0].is_minor
+    // A release without a press is a plain release.
+    assert button(mut d, 0x0002)[0].action == "Released"
+}
+
+test "absolute swipe and tap" {
+    let d = plain_decoder("Mouse")
+    // Press in the same report as the position.
+    let out = absolute(mut d, 0x0001, 30000, 30000)
+    assert head(out[0]) == "Move|Pointer position (absolute)|ABS 30000, 30000"
+    assert out[0].is_movement && !out[0].is_relative
+    let _ = absolute(mut d, 0, 30000, 20000)
+    let swipe = absolute(mut d, 0x0002, 30100, 20000)
+    assert swipe.len() == 2
+    assert swipe[1].action == "Drag gesture" && swipe[1].name == "Swipe up"
+    assert swipe[1].trigger_id == .Some("touch:up")
+    assert swipe[1].details.starts_with("Δ 100, -10000 · ")
+    let _ = absolute(mut d, 0x0001, 100, 100)
+    let tap = absolute(mut d, 0x0002, 650, 100)
+    assert tap[1].action == "Released — click"
+}
+
+test "other buttons and wheels" {
+    let d = plain_decoder("Mouse")
+    let two = button(mut d, 0x0044)
+    assert two.len() == 2
+    assert two[0].name == "Right button" && two[1].name == "X1 (Back) button"
+    assert two[1].trigger_id == .Some("mouse:0040")
+    assert button(mut d, 0x0200)[0].behavior == "Ends the forward click"
+
+    let up = mouse(mut d, idi.core.MouseData { buttons: idi.core.RI_MOUSE_WHEEL, wheel: 120 })
+    assert head(up[0]) == "Scroll up|Mouse wheel|WHEEL +120"
+    assert up[0].behavior == "Scrolls the content under the cursor up (1 notch; 1 notch ≈ 3 lines)"
+    assert up[0].details == "flags=0x0 buttons=0x0400 x=0 y=0"
+    assert up[0].trigger_id == .Some("wheel:up") && up[0].is_applied
+    let down = mouse(mut d, idi.core.MouseData { buttons: idi.core.RI_MOUSE_WHEEL, wheel: -60 })
+    assert head(down[0]) == "Scroll down|Mouse wheel|WHEEL -60"
+    assert down[0].behavior == "Scrolls the content under the cursor down (0.5 notch; 1 notch ≈ 3 lines)"
+    assert down[0].trigger_id == .Some("wheel:down")
+    let part = mouse(mut d, idi.core.MouseData { buttons: idi.core.RI_MOUSE_WHEEL, wheel: 40 })
+    assert part[0].behavior.contains("(0.33 notch;")
+    let lowest = mouse(mut d, idi.core.MouseData { buttons: idi.core.RI_MOUSE_WHEEL, wheel: -32768 })
+    assert lowest[0].code == "WHEEL -32768"
+    let right = mouse(mut d, idi.core.MouseData { buttons: idi.core.RI_MOUSE_HWHEEL, wheel: 120 })
+    assert head(right[0]) == "Scroll right|Horizontal wheel|HWHEEL +120"
+    assert right[0].behavior == "Scrolls the content under the cursor right"
+    assert right[0].trigger_id == .Some("hwheel:right")
+    let left = mouse(mut d, idi.core.MouseData { buttons: idi.core.RI_MOUSE_HWHEEL, wheel: -120 })
+    assert left[0].action == "Scroll left" && left[0].trigger_id == .Some("hwheel:left")
+}
+
+// ---------------------------------------------------------------------------------------------- HID
+
+test "reports without a descriptor, empty and unparsed reports" {
+    provide { ScriptedParser } {
+        let d = plain_decoder("Consumer Control (media keys)")
+        let raw = report(mut d, [0x02, 0xE9, 0x00])
+        assert head(raw.events[0]) == "Report|Raw HID report|Report ID 2"
+        assert raw.events[0].behavior == "Unknown — no HID descriptor available"
+        assert raw.events[0].details == "02 E9 00"
+        let h = hid_decoder("X", [], 4)
+        let empty = report(mut h, [])
+        assert head(empty.events[0]) == "Report|Raw HID report|Report ID 0"
+        assert empty.events[0].details == ""
+        let bad = report(mut h, [0x05, 0xFF])
+        assert head(bad.events[0]) == "Report|Unparsed HID report|Report ID 5"
+        assert bad.events[0].behavior == "Not described by the device's HID descriptor — Windows ignores it"
+    }
+}
+
+test "consumer buttons are diffed" {
+    provide { ScriptedParser } {
+        let d = hid_decoder("Consumer Control (media keys)", [], 4)
+        let one = frame(2, [(0x0C, 0xE9)], [])
+        let out = report(mut d, one)
+        assert out.raw_keys == [idi.core.RawKey { device: DEV, vk: 0xAF, down: true }]
+        assert out.events.len() == 1
+        assert head(out.events[0]) == "Pressed|Volume Up|Consumer 0xE9"
+        assert out.events[0].details == "02 01 0C E9 00"
+        assert out.events[0].trigger_id == .Some("hid:000C:00E9")
+        assert out.events[0].is_applied && !out.events[0].is_minor
+        // Same report again: nothing new pressed, nothing emitted.
+        let same = report(mut d, one)
+        assert same.events.is_empty() && same.raw_keys.is_empty()
+        // A second button joins (duplicates collapse); camera shutter has no default action and no virtual key.
+        let both = report(mut d, frame(2, [(0x0C, 0xE9), (0x0C, 0x65), (0x0C, 0x65)], []))
+        assert both.events.len() == 1
+        assert both.events[0].name == "Camera Shutter (Snapshot)"
+        assert !both.events[0].is_applied && both.raw_keys.is_empty()
+        // Both released, in the order they were pressed.
+        let none = report(mut d, frame(2, [], []))
+        assert [e.name.clone() for e in none.events] == ["Volume Up", "Camera Shutter (Snapshot)"]
+        for e in none.events {
+            assert e.action == "Released"
+            assert e.is_minor && !e.is_applied && e.trigger_id.is_none()
+        }
+        assert none.raw_keys == [idi.core.RawKey { device: DEV, vk: 0xAF, down: false }]
+    }
+}
+
+test "report ids are tracked separately" {
+    provide { ScriptedParser } {
+        let d = hid_decoder("Gamepad", [], 4)
+        assert report(mut d, frame(1, [(0x09, 1)], [])).events[0].action == "Pressed"
+        assert report(mut d, frame(3, [(0x09, 1)], [])).events[0].action == "Pressed"
+        let out = report(mut d, frame(3, [], []))
+        assert out.events.len() == 1
+        assert head(out.events[0]) == "Released|Button 1|Button 0x01"
+        // Report id 1 still holds its button.
+        assert report(mut d, frame(1, [(0x09, 1)], [])).events.is_empty()
+    }
+}
+
+test "values: relative when non-zero, absolute when changed" {
+    provide { ScriptedParser } {
+        let volume = cap(0x0C, 0xE0, -1, 1, 2)
+        volume.is_absolute = false
+        let wheel = cap(0x01, 0x38, -127, 127, 8)
+        wheel.report_id = 2 // ignored for report 1
+        let d = hid_decoder("Consumer Control (media keys)", [volume, cap(0x01, 0x39, 0, 7, 4), wheel], 0)
+        // First report: the hat is "changed" (no previous value); volume 0 is silent.
+        let first = report(mut d, frame(1, [], [Val { page: 0x0C, usage: 0xE0, value: 0 }, Val { page: 1, usage: 0x39, value: 3 }]))
+        assert first.events.len() == 1
+        assert head(first.events[0]) == "Value changed|Hat switch|Generic Desktop 0x39 = 3"
+        assert first.events[0].details.ends_with("  |  Volume (relative)=0  Hat switch=3")
+        assert !first.events[0].is_applied && first.events[0].trigger_id.is_none()
+        // Second: hat unchanged; a 2-bit 3 is -1.
+        let second = report(mut d, frame(1, [], [Val { page: 0x0C, usage: 0xE0, value: 3 }, Val { page: 1, usage: 0x39, value: 3 }]))
+        assert second.events.len() == 1
+        assert head(second.events[0]) == "Value|Volume (relative)|Consumer 0xE0 = -1"
+        assert second.events[0].is_applied
+    }
+}
+
+priv fn touch_caps(range: i32) -> Vec<idi.core.ValueCap> { [cap(0x01, 0x30, 0, range, 12), cap(0x01, 0x31, 0, range, 12)] }
+
+priv fn at(x: u32, y: u32) -> Vec<Val> { [Val { page: 1, usage: 0x30, value: x }, Val { page: 1, usage: 0x31, value: y }] }
+
+test "a movement-only report" {
+    provide { ScriptedParser } {
+        let d = hid_decoder("Touch Pad", touch_caps(1000), 0)
+        let out = report(mut d, frame(1, [], at(10, 20)))
+        assert out.events.len() == 1
+        assert head(out.events[0]) == "Move|Touch Pad movement|X axis=10  Y axis=20"
+        assert out.events[0].behavior == "Position/axis update"
+        assert out.events[0].is_movement
+        assert d.event_count(DEV) == 0
+        assert report(mut d, frame(1, [], at(10, 20))).events.is_empty() // unchanged
+    }
+}
+
+test "touch swipe up" {
+    provide { ScriptedParser } {
+        // X/Y logical range 0..4095: swipe threshold 204.
+        let d = hid_decoder("Touch Screen", touch_caps(4095), 8)
+        let down = report(mut d, frame(1, [(0x0D, 0x42), (0x0D, 0x47)], at(2000, 3000)))
+        // Touch-down and confidence are reported but not mappable.
+        assert down.events.len() == 2
+        assert down.events[0].name == "Tip Switch (touch)" && !down.events[0].is_applied
+        for e in down.events { assert e.trigger_id.is_none() && e.action == "Pressed" }
+        let moved = report(mut d, frame(1, [(0x0D, 0x42), (0x0D, 0x47)], at(2050, 2000)))
+        assert moved.events.len() == 1 && moved.events[0].is_movement
+        let up = report(mut d, frame(1, [], at(2050, 1500)))
+        assert up.events.len() == 2
+        assert head(up.events[0]) == "Touch gesture|Swipe up|Digitizer 0x42 (finger lifted)"
+        assert up.events[0].details.starts_with("Δ 50, -1500 · 01 00 02 ")
+        assert up.events[0].details.ends_with("  |  X axis=2050  Y axis=1500")
+        assert up.events[0].trigger_id == .Some("touch:up")
+        assert up.events[0].is_applied && !up.events[0].is_minor
+        assert up.events[1].action == "Released" && up.events[1].name == "Confidence"
+    }
+}
+
+/// The gesture reported for a touch from one point to another.
+priv fn touch(range: i32, from: Vec<Val>, to: Vec<Val>) -> str needs { idi.core.HidParser } {
+    let d = hid_decoder("Touch Screen", touch_caps(range), 8)
+    let _ = report(mut d, frame(1, [(0x0D, 0x42)], from))
+    report(mut d, frame(1, [], to)).events[0].name.clone()
+}
+
+test "taps, other directions and the minimum threshold" {
+    provide { ScriptedParser } {
+        assert touch(4095, at(2000, 2000), at(2100, 2100)) == "Tap"
+        assert touch(4095, at(2000, 2000), at(2000, 2500)) == "Swipe down"
+        assert touch(4095, at(2000, 2000), at(1500, 2000)) == "Swipe left"
+        assert touch(4095, at(2000, 2000), at(2500, 2000)) == "Swipe right"
+        // Small ranges use the minimum threshold of 10.
+        assert touch(100, at(50, 50), at(50, 40)) == "Swipe up"
+        assert touch(100, at(50, 50), at(50, 41)) == "Tap"
+    }
+}
+
+test "RAWHID blocks and direct paths" {
+    provide { ScriptedParser } {
+        let d = hid_decoder("Consumer Control (media keys)", [], 4)
+        let path = r"\\?\HID#VID_1&PID_2#x"
+        // Two reports of 5 bytes in one block, plus a truncated third.
+        let data: Vec<u8> = [5, 0, 0, 0, 3, 0, 0, 0]
+        data.append_copy(frame(2, [(0x0C, 0xE9)], []))
+        data.append_copy([2, 0, 0, 0, 0, 2, 1])
+        let out = idi.core.DecodeOutput {}
+        d.hid_input(DEV, now(), data, mut out)
+        assert [e.action.clone() for e in out.events] == ["Pressed", "Released"]
+        d.set_direct_path(std.text.lower(path))
+        assert d.is_direct_path(path)
+        out.clear()
+        d.hid_input(DEV, now(), data, mut out)
+        assert out.events.is_empty()
+        // Direct reports still decode.
+        d.hid_report(DEV, now(), frame(2, [(0x0C, 0xE9)], []), mut out)
+        assert out.events.len() == 1
+        d.clear_direct_path(path)
+        out.clear()
+        d.hid_input(DEV, now(), data, mut out)
+        assert [e.action.clone() for e in out.events] == ["Released"] // the press repeats, then the release
+        out.clear()
+        d.hid_input(DEV, now(), [1, 2, 3], mut out) // shorter than its header
+        d.hid_input(DEV, now(), [0, 0, 0, 0, 9, 0, 0, 0, 1], mut out) // zero-sized reports
+        assert out.events.is_empty()
+    }
+}
+
+test "device registry" {
+    let d = plain_decoder("Mouse")
+    assert d.contains(DEV) && d.device_ids().len() == 2
+    let id = idi.core.Guid { hi: 0, lo: 5 }
+    d.set_container(DEV, .Some(id))
+    d.set_name(DEV, "Real name")
+    let i = d.device(DEV) ?? idi.core.DeviceInfo {}
+    assert i.container_id == .Some(id) && i.name == "Real name"
+    assert d.layout(DEV).is_none()
+    let _ = button(mut d, 0x0004)
+    assert d.event_count(DEV) == 1
+    d.reset_event_counts()
+    assert d.event_count(DEV) == 0
+    d.remove_device(DEV)
+    assert !d.contains(DEV)
+}

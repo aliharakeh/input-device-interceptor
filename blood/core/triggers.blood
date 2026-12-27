@@ -1,0 +1,132 @@
+/// A trigger identifies an input that can be mapped, as a stable string id: `key:AF`, `hid:000C:00E9`,
+/// `mouse:0001`, `wheel:up`, `touch:up`, `drag:left`…
+namespace idi.core.triggers
+
+/// The virtual key Windows synthesizes for a consumer usage (which a keyboard hook can therefore block).
+pub fn consumer_to_vk(usage: u16) -> Option<u16> {
+    match usage {
+        0xE9 => .Some(0xAF) // Volume Up
+        0xEA => .Some(0xAE) // Volume Down
+        0xE2 => .Some(0xAD) // Mute
+        0xCD => .Some(0xB3) // Play/Pause
+        0xB5 => .Some(0xB0) // Next Track
+        0xB6 => .Some(0xB1) // Previous Track
+        0xB7 => .Some(0xB2) // Stop
+        _ => .None
+    }
+}
+
+/// Mappable mouse buttons (`RI_MOUSE_*_DOWN` flags), in the order they are suggested.
+pub const MOUSE_BUTTONS: [u16; 5] = [0x0001, 0x0004, 0x0010, 0x0040, 0x0100]
+
+priv fn mouse_button_name(flag: u16) -> Option<str> {
+    match flag {
+        0x0001 => .Some("Left click")
+        0x0004 => .Some("Right click")
+        0x0010 => .Some("Middle click")
+        0x0040 => .Some("Back button (X1)")
+        0x0100 => .Some("Forward button (X2)")
+        _ => .None
+    }
+}
+
+priv fn hex(x: u16, width: u64) -> str { idi.core.text.hex(x.to_u64(), width) }
+
+/// `key:{vk:X2}`.
+pub fn key(vk: u16) -> str { "key:${hex(vk, 2)}" }
+
+/// `hid:{page:X4}:{usage:X4}`.
+pub fn hid(page: u16, usage: u16) -> str { "hid:${hex(page, 4)}:${hex(usage, 4)}" }
+
+/// `mouse:{flag:X4}` for a button-down flag.
+pub fn mouse(button_flag: u16) -> str { "mouse:${hex(button_flag, 4)}" }
+
+/// `wheel:up` or `wheel:down`.
+pub fn wheel(up: bool) -> str { if up { "wheel:up" } else { "wheel:down" } }
+
+/// `hwheel:right` or `hwheel:left`.
+pub fn hwheel(right: bool) -> str { if right { "hwheel:right" } else { "hwheel:left" } }
+
+/// `touch:{gesture}` or `drag:{gesture}`; `gesture` is tap, up, down, left or right.
+pub fn gesture(touch: bool, gesture: str) -> str { if touch { "touch:$gesture" } else { "drag:$gesture" } }
+
+/// Part `i` as hex like .NET `Convert.ToUInt16(s, 16)`: any case, optional `0x`.
+priv fn hex_part(parts: Vec<str>, i: u64) -> Option<u16> {
+    if i >= parts.len() { return .None }
+    let s = std.text.ascii_lower_str(parts[i])
+    let digits = if s.starts_with("0x") { s[2..].clone() } else { s }
+    let n = std.num.parse_u64_radix(digits, 16) ?? 0x10000
+    if n > 0xFFFF { .None } else { .Some(n.to_u16()) }
+}
+
+/// Human label of a trigger (`Key: Volume Up`, `Volume Up (Consumer)`, `Touch: swipe up`...). Malformed ids are
+/// returned unchanged.
+pub fn describe(id: str) -> str {
+    let parts = id.split(":")
+    if parts.len() < 2 { return id.clone() }
+    let dir = parts[1].clone()
+    match parts[0].clone() {
+        "key" => if hex_part(parts, 1) is .Some(vk) { return "Key: ${idi.core.tables.key_name(vk)}" }
+        "hid" => match (hex_part(parts, 1), hex_part(parts, 2)) {
+            (.Some(page), .Some(usage)) => {
+                let d = idi.core.tables.usage_describe(page, usage)
+                return "${d.name} (${idi.core.tables.page_name(page)})"
+            }
+            _ => {}
+        }
+        "mouse" => if hex_part(parts, 1) is .Some(flag) { return mouse_button_name(flag) ?? id.clone() }
+        "wheel" | "hwheel" => return "Mouse wheel $dir"
+        "touch" => return if dir == "tap" { "Touch: tap" } else { "Touch: swipe $dir" }
+        "drag" => return "Mouse: drag $dir"
+        _ => {}
+    }
+    id.clone()
+}
+
+/// The virtual key whose default action a keyboard hook can suppress for this trigger, if any.
+pub fn blockable_vk(id: str) -> Option<u16> {
+    let parts = id.split(":")
+    if parts[0] == "key" { return hex_part(parts, 1) }
+    if parts[0] == "hid" && hex_part(parts, 1) == .Some(0x0C) {
+        if hex_part(parts, 2) is .Some(usage) { return consumer_to_vk(usage) }
+    }
+    .None
+}
+
+/// Whether a "block Windows default" option makes sense for this trigger.
+pub fn can_block(id: str) -> bool { blockable_vk(id).is_some() }
+
+/// Why a trigger's default action can't be blocked (shown as a hint next to the disabled option).
+pub fn why_cant_block(id: str) -> str {
+    let parts = id.split(":")
+    if parts[0] == "touch" { return "Touch is blocked for the whole device — use \"Block touch from Windows\" above" }
+    if parts[0] != "hid" { return "Blocking mouse input isn't supported yet" }
+    match (hex_part(parts, 1), hex_part(parts, 2)) {
+        (.Some(p), .Some(u)) if idi.core.tables.has_default_action(p, u) =>
+            "Windows handles this input internally; apps can't block it"
+        _ => "Windows does nothing with this input, so there's nothing to block"
+    }
+}
+
+/// Triggers worth offering for a device, based on the kinds of collections it exposes.
+pub fn suggested(kinds: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if any_starts_with(kinds, "Touch Screen") {
+        for g in ["up", "down", "left", "right", "tap"] { out.push(gesture(true, g)) }
+    }
+    if any_starts_with(kinds, "Consumer") {
+        let usages: [u16; 6] = [0xE9, 0xEA, 0xE2, 0xCD, 0xB5, 0xB6]
+        for u in usages { out.push(hid(0x0C, u)) }
+    }
+    if kinds.contains("Mouse") {
+        out.push(wheel(true))
+        out.push(wheel(false))
+        for flag in MOUSE_BUTTONS { out.push(mouse(flag)) }
+    }
+    out
+}
+
+priv fn any_starts_with(kinds: Vec<str>, prefix: str) -> bool {
+    for k in kinds { if k.starts_with(prefix) { return true } }
+    false
+}

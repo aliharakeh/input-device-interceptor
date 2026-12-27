@@ -1,0 +1,20 @@
+/// `idi.app`: the window, tray and wiring of Input Device Interceptor.
+Package {
+    name: "idi.app"
+    version: "0.1.0"
+    entry: "idi.app.main"
+    caps: [.Env, .Fs, .Random]
+    windows: Windows {
+        icon: "assets/App.ico"
+        product: "Input Device Interceptor"
+        description: "Input Device Interceptor"
+    }
+    ffi: Ffi {
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    deps: [
+        Dep { name: "idi.core", source: .Path { path: "../core" }, caps: [.Env, .Fs, .Random] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

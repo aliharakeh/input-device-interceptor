@@ -1,0 +1,30 @@
+/// Entry point. For now one window that shows how the core describes a key, to prove the toolchain and the `ui`
+/// package on Windows; `docs/blood-rewrite-plan.md` says what replaces it.
+namespace idi.app
+
+@derive(Copy, Eq, Show)
+priv enum Msg { ToggleDark }
+
+@derive(Copy)
+priv struct State { dark: bool = true }
+
+priv fn theme(s: State) -> ui.tokens.Theme { if s.dark { .Dark } else { .Light } }
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let key = idi.core.tables.key_describe(0xAF)
+    v.col("root", ui.Box { gap: 12.0 }) { mut v =>
+        v.label(key.name)
+        v.label(key.behavior)
+        ui.kit.switch(mut v, "dark", "Dark theme", s.dark, .ToggleDark, theme(s))
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .ToggleDark => s.dark = !s.dark
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.app.run("Input Device Interceptor", 960.0, 640.0, State {}, draw, on) }
+}

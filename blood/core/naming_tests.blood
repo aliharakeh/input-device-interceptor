@@ -1,0 +1,35 @@
+namespace idi.core.naming_tests
+
+test "keyboard and mouse paths become HID interface paths" {
+    assert idi.core.naming.to_hid_interface_path(r"\\?\HID#VID_046D&PID_C52B&MI_00#8&1#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}")
+        == r"\\?\HID#VID_046D&PID_C52B&MI_00#8&1#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+    assert idi.core.naming.to_hid_interface_path(r"\\?\hid#vid_1&pid_2#x#{378DE44C-56EF-11D1-BC8C-00A0C91405DD}")
+        == r"\\?\hid#vid_1&pid_2#x#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+    let acpi = r"\\?\ACPI#PNP0303#4&1#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"
+    assert idi.core.naming.to_hid_interface_path(acpi) == acpi
+    assert idi.core.naming.to_hid_interface_path("") == ""
+}
+
+test "Bluetooth paths" {
+    for p in [
+        r"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002", r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev",
+        r"\\?\BTHENUM#x", r"\\?\hid#bthle#x",
+    ] { assert idi.core.naming.is_bluetooth_path(p) }
+    assert !idi.core.naming.is_bluetooth_path(r"\\?\HID#VID_046D&PID_C52B")
+}
+
+test "vendor and product ids" {
+    assert idi.core.naming.vid_pid_from_path(r"\\?\HID#VID_046d&PID_c52b&MI_00") == .Some("046D:C52B")
+    assert idi.core.naming.vid_pid_from_path(r"\\?\HID#{00001812}_Dev_VID&02046d_PID&b023&Col03") == .Some("046D:B023")
+    assert idi.core.naming.vid_pid_from_path(r"\\?\HID#VID_04&VID_1234&PID_ABCD") == .Some("1234:ABCD")
+    assert idi.core.naming.vid_pid_from_path(r"\\?\ACPI#PNP0303") == .None
+    assert idi.core.naming.vid_pid_from_path("VID_1234") == .None
+    assert idi.core.naming.vid_pid_text(0x46d, 0xc52b) == "046D:C52B"
+    assert idi.core.naming.vid_pid_text(0x10000, 1) == "10000:0001"
+}
+
+test "fallback names" {
+    assert idi.core.naming.fallback_name("x", true, .Some("046D:B023")) == "Bluetooth device (046D:B023)"
+    assert idi.core.naming.fallback_name(r"\\?\Root#x", false, .None) == "Virtual device"
+    assert idi.core.naming.fallback_name("x", false, .None) == "Unnamed device"
+}

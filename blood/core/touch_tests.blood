@@ -1,0 +1,150 @@
+namespace idi.core.touch_tests
+
+// ---------------------------------------------------------------------------------------------- fake driver
+
+priv struct FakeState { calls: Vec<str> = [], fails: bool = false, cloak: bool = false, unknown: bool = false }
+
+/// Controls the fake driver of a test.
+priv service DriverControl {
+    fn set_fails(fails: bool) -> ();
+    fn set_unknown() -> ();
+    fn set_cloak() -> ();
+    fn cloak() -> bool;
+    /// Every change so far: `hide id1,id2 +cloak`.
+    fn calls() -> Vec<str>;
+}
+
+priv layer FakeDriver(): idi.core.TouchDriver, DriverControl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex<FakeState>(FakeState {})
+    fn hide(ids: Vec<str>, enable_cloak: bool) -> bool { change(state, "hide", ids, enable_cloak) }
+    fn unhide(ids: Vec<str>, disable_cloak: bool) -> bool { change(state, "unhide", ids, disable_cloak) }
+    fn cloak_state() -> Option<bool> {
+        std.sync.Shared.with_mutex<FakeState, Option<bool>>(state, |mut s: FakeState| -> Option<bool> {
+            if s.unknown { .None } else { .Some(s.cloak) }
+        })
+    }
+    fn set_fails(fails: bool) -> () {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut s: FakeState| { s.fails = fails })
+    }
+    fn set_unknown() -> () { std.sync.Shared.with_mutex<FakeState, ()>(state, |mut s: FakeState| { s.unknown = true }) }
+    fn set_cloak() -> () { std.sync.Shared.with_mutex<FakeState, ()>(state, |mut s: FakeState| { s.cloak = true }) }
+    fn cloak() -> bool { std.sync.Shared.with_mutex<FakeState, bool>(state, |mut s: FakeState| -> bool { s.cloak }) }
+    fn calls() -> Vec<str> {
+        std.sync.Shared.with_mutex<FakeState, Vec<str>>(state, |mut s: FakeState| -> Vec<str> { s.calls.clone() })
+    }
+}
+
+priv fn change(state: std.sync.Shared<std.sync.Mutex<FakeState>>, op: str, ids: Vec<str>, cloak: bool) -> bool {
+    std.sync.Shared.with_mutex<FakeState, bool>(state, |mut s: FakeState| -> bool {
+        let suffix = if cloak { " +cloak" } else { "" }
+        s.calls.push("$op ${std.text.join(ids, ",")}$suffix")
+        if !s.fails && cloak { s.cloak = op == "hide" }
+        !s.fails
+    })
+}
+
+priv fn last() -> str needs { DriverControl } {
+    let calls = DriverControl.calls()
+    if calls.is_empty() { "" } else { calls[calls.len() - 1].clone() }
+}
+
+priv fn entry(name: str, id: str) -> idi.core.BlockedCollection {
+    idi.core.BlockedCollection { device_key: name.clone(), device_name: name.clone(), interface_path: "p", instance_id: id.clone() }
+}
+
+test "a touch session through connect, disconnect, quit and restart" {
+    provide { FakeDriver } {
+        let first = entry("first", "id1")
+        let second = entry("second", "id2")
+        let state = idi.core.TouchBlockState { collections: [first.clone(), second.clone()] }
+        let session = idi.core.TouchBlockSession.new()
+        // Disconnected devices cause no driver operations.
+        assert session.apply(mut state, []) && session.restore(mut state, [])
+        assert DriverControl.calls().is_empty()
+        // Startup applies only connected device preferences.
+        assert session.apply(mut state, [first.clone()])
+        assert last() == "hide id1 +cloak"
+        assert state.cloak_enabled_by_app && session.is_applied(first) && !session.is_applied(second)
+        // Repeated connection notifications do not reapply blocking.
+        assert session.apply(mut state, [first.clone()]) && DriverControl.calls().len() == 1
+        // Disconnect clears session state without touching the driver.
+        assert session.apply(mut state, [])
+        assert !session.is_applied(first) && DriverControl.calls().len() == 1
+        // Reconnect reapplies the saved preference.
+        assert session.apply(mut state, [first.clone()]) && DriverControl.calls().len() == 2
+        // Quit restores only connected devices and releases global hiding owned by the app.
+        assert session.restore(mut state, [first.clone()])
+        assert last() == "unhide id1 +cloak"
+        // Quit preserves every device's saved preference.
+        assert state.collections == [first.clone(), second.clone()] && !state.cloak_enabled_by_app
+
+        // Reopening reapplies the saved preference.
+        let reopened = idi.core.TouchBlockSession.new()
+        assert reopened.apply(mut state, [first.clone()]) && reopened.is_applied(first)
+        // Declined restoration reports failure and retains ownership for retry.
+        DriverControl.set_fails(true)
+        assert !reopened.restore(mut state, [first.clone()])
+        assert reopened.is_applied(first) && state.cloak_enabled_by_app
+        DriverControl.set_fails(false)
+        assert reopened.restore(mut state, [first.clone()])
+    }
+}
+
+test "global hiding turned on by another app is left alone" {
+    provide { FakeDriver } {
+        DriverControl.set_cloak()
+        let state = idi.core.TouchBlockState {}
+        let session = idi.core.TouchBlockSession.new()
+        let e = entry("second", "id2")
+        assert session.apply(mut state, [e.clone()]) && last() == "hide id2"
+        assert session.restore(mut state, [e]) && last() == "unhide id2"
+        assert DriverControl.cloak()
+    }
+}
+
+test "failed blocking is not applied, can be retried, and can be forgotten" {
+    provide { FakeDriver } {
+        let first = entry("first", "id1")
+        let state = idi.core.TouchBlockState {}
+        let session = idi.core.TouchBlockSession.new()
+        DriverControl.set_fails(true)
+        assert !session.apply(mut state, [first.clone()]) && !session.is_applied(first)
+        assert !state.cloak_enabled_by_app
+        DriverControl.set_fails(false)
+        assert session.apply(mut state, [first.clone()]) && session.is_applied(first)
+        session.forget([first.clone()])
+        assert !session.is_applied(first)
+    }
+}
+
+test "unknown driver state fails without changes" {
+    provide { FakeDriver } {
+        DriverControl.set_unknown()
+        let first = entry("first", "id1")
+        let state = idi.core.TouchBlockState {}
+        let session = idi.core.TouchBlockSession.new()
+        assert !session.apply(mut state, [first.clone()])
+        assert DriverControl.calls().is_empty() && !session.is_applied(first) && !state.cloak_enabled_by_app
+    }
+}
+
+test "instance ids are case-insensitive and distinct" {
+    provide { FakeDriver } {
+        let a = entry("k", r"HID\Dev&Col03")
+        let b = entry("k", r"hid\dev&col03")
+        let c = entry("k", "other")
+        let late = entry("k", "late")
+        let state = idi.core.TouchBlockState {}
+        let session = idi.core.TouchBlockSession.new()
+        assert session.apply(mut state, [a.clone(), b.clone(), c.clone()])
+        assert last() == r"hide HID\Dev&Col03,other +cloak"
+        assert session.is_applied(b)
+        // Only the entry not applied yet is hidden next time; the disconnected one is forgotten.
+        assert session.apply(mut state, [b.clone(), late.clone()])
+        assert last() == "hide late"
+        assert !session.is_applied(c)
+        assert session.restore(mut state, [a, b.clone(), late])
+        assert last() == r"unhide HID\Dev&Col03,late +cloak"
+        assert !session.is_applied(b)
+    }
+}

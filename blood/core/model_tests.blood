@@ -1,0 +1,75 @@
+namespace idi.core.model_tests
+
+priv fn movement(dx: i32, dy: i32, relative: bool, ms: i64) -> idi.core.InputEvent {
+    idi.core.InputEvent {
+        time: idi.core.EventTime { unix_ms: ms }
+        device: idi.core.DeviceId { raw: 7 }
+        action: "Move"
+        name: "Mouse move"
+        code: idi.core.delta_text(dx, dy)
+        behavior: "Moves the cursor"
+        details: "raw"
+        is_movement: true
+        is_relative: relative
+        dx
+        dy
+    }
+}
+
+test "local time of day" {
+    let ms: i64 = 1_797_080_709_042 // 2026-12-11 13:05:09.042 UTC
+    assert idi.core.EventTime { unix_ms: ms }.time_text() == "13:05:09.042"
+    assert idi.core.EventTime { unix_ms: ms, utc_offset_minutes: 60 }.time_text() == "14:05:09.042"
+    assert idi.core.EventTime { unix_ms: ms, utc_offset_minutes: -14 * 60 }.time_text() == "23:05:09.042"
+    assert idi.core.EventTime {}.time_text() == "00:00:00.000"
+    assert idi.core.EventTime { unix_ms: -1 }.time_text() == "23:59:59.999"
+}
+
+test "device texts" {
+    assert idi.core.DeviceInfo.injected().display()
+        == "Injected input · No device handle (SendInput / remote desktop / virtual)"
+    let d = idi.core.DeviceInfo { path: "p", name: "Ring", kind: "Mouse", vid_pid: .Some("046D:C52B"), is_bluetooth: true }
+    assert d.tooltip() == "Ring\nMouse\nManufacturer: ?\nVID/PID: 046D:C52B\np"
+    assert d.device_line(.None) == "Ring · Mouse · Bluetooth"
+    assert d.device_line(.Some("R02")) == "R02 (Bluetooth) · Mouse"
+    let direct = idi.core.DeviceInfo.direct("p", "Ring", .None, 0x0D, 0x04)
+    assert direct.kind == "Touch Screen (hidden from Windows)"
+    assert direct.is_bluetooth
+}
+
+test "Bluetooth texts" {
+    let bt = idi.core.BluetoothDevice { transport: "Bluetooth LE" }
+    assert bt.status() == "Not connected · Bluetooth LE"
+    bt.is_connected = true
+    assert bt.status() == "Connected · Bluetooth LE"
+    assert bt.device_key() == "bt:00000000-0000-0000-0000-000000000000"
+    assert idi.core.input_summary_text(["Mouse", "Touch Screen", "Mouse"], true) == "· Input: Mouse, Touch Screen"
+    assert idi.core.input_summary_text([], true) == "· No input interface"
+    assert idi.core.input_summary_text([], false) == "· Connect it to see its inputs"
+}
+
+test "movement rows merge" {
+    let a = movement(3, -2, true, 1000)
+    let b = movement(-3, -1, true, 1100)
+    assert a.can_merge(b)
+    let m = a.merge_with(b)
+    assert m.dx == 0 && m.dy == -3 && m.reports == 2
+    assert m.code == "Δ 0, -3"
+    assert m.details == "2 reports"
+    assert m.time == b.time
+    let m3 = m.merge_with(movement(5, 0, true, 1200))
+    assert m3.code == "Δ +5, -3"
+    assert m3.details == "3 reports"
+
+    assert movement(0, 0, false, 1000).merge_with(movement(0, 0, false, 1100)).details == "raw · 2 reports"
+    assert !a.can_merge(movement(1, 1, true, 1400))
+    let other = movement(1, 1, true, 1100)
+    other.name = "X"
+    assert !a.can_merge(other)
+}
+
+test "copied rows are tab separated" {
+    let d = idi.core.DeviceInfo { name: "M", kind: "Mouse" }
+    assert movement(1, 2, true, 0).tsv_row(d)
+        == "00:00:00.000\tMove\tMouse move\tΔ +1, +2\tMoves the cursor\tM · Mouse\t\traw"
+}

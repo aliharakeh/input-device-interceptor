@@ -1,0 +1,27 @@
+namespace idi.core.text_tests
+
+test "hex bytes" {
+    assert idi.core.text.hex_bytes([]) == ""
+    assert idi.core.text.hex_bytes([0x01]) == "01"
+    assert idi.core.text.hex_bytes([0x01, 0xA0, 0xFF, 0x0C]) == "01 A0 FF 0C"
+}
+
+test "signed numbers" {
+    assert idi.core.text.signed(5) == "+5"
+    assert idi.core.text.signed(-5) == "-5"
+    assert idi.core.text.signed(0) == "0"
+    assert idi.core.text.signed_no_zero(0) == "+0"
+    assert idi.core.text.signed_no_zero(120) == "+120"
+    assert idi.core.text.signed_no_zero(-240) == "-240"
+}
+
+test "optional decimals" {
+    let cases: Vec<(f64, str)> = [
+        (3.0, "3"), (2.5, "2.5"), (1.0, "1"), (0.125, "0.13"), (2.675, "2.68"),
+        (1.0 / 3.0, "0.33"), (2.0 / 3.0, "0.67"), (0.999, "1"), (99.999, "100"),
+        (0.001, "0"), (-0.001, "-0"), (-1.5, "-1.5"), (0.0, "0"), (123456.0, "123456"),
+        (0.05, "0.05"), (0.005, "0.01"), (0.0000001, "0"), (100000000000000000000.0, "100000000000000000000"),
+        (0.5, "0.5"),
+    ]
+    for c in cases { std.test.assert_eq("fixed", idi.core.text.fixed(c.0, 2), c.1) }
+}

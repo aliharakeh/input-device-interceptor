@@ -1,0 +1,433 @@
+/// Names and default Windows behavior of virtual keys (`key_*`) and HID usages (`usage_*`, see the USB HID
+/// Usage Tables spec).
+namespace idi.core.tables
+
+/// A name and what Windows does with it by default.
+@derive(Eq, Show)
+pub struct Description {
+    pub name: str
+    pub behavior: str
+}
+
+priv fn known(name: str, behavior: str) -> Option<Description> {
+    .Some(Description { name: name.clone(), behavior: behavior.clone() })
+}
+
+priv fn known_key(vk: u16) -> Option<Description> {
+    match vk {
+        0x08 => known("Backspace", "Deletes the character before the cursor")
+        0x09 => known("Tab", "Moves focus to the next control")
+        0x0D => known("Enter", "Activates the focused button / confirms / new line")
+        0x10 => known("Shift", "Modifier — nothing on its own")
+        0x11 => known("Ctrl", "Modifier — nothing on its own")
+        0x12 => known("Alt", "Modifier — alone it focuses the app's menu bar")
+        0x13 => known("Pause", "Pauses console output; rarely used")
+        0x14 => known("Caps Lock", "Toggles capital letters")
+        0x1B => known("Escape", "Cancels / closes dialogs and menus, exits full screen")
+        0x20 => known("Space", "Types a space; clicks the focused button; play/pause in most video players; page down in browsers")
+        0x21 => known("Page Up", "Scrolls up one page")
+        0x22 => known("Page Down", "Scrolls down one page")
+        0x23 => known("End", "Goes to the end of the line / page")
+        0x24 => known("Home", "Goes to the start of the line / page")
+        0x25 => known("Left arrow", "Moves the cursor/selection left; seeks back in many video players")
+        0x26 => known("Up arrow", "Moves the cursor/selection up; scrolls up a little")
+        0x27 => known("Right arrow", "Moves the cursor/selection right; seeks forward in many video players")
+        0x28 => known("Down arrow", "Moves the cursor/selection down; scrolls down a little")
+        0x2C => known("Print Screen", "Opens the Snipping Tool screen capture (Windows 11 default)")
+        0x2D => known("Insert", "Toggles insert/overwrite mode")
+        0x2E => known("Delete", "Deletes the selection / next character")
+        0x5B => known("Left Windows", "Opens the Start menu")
+        0x5C => known("Right Windows", "Opens the Start menu")
+        0x5D => known("Menu (Apps)", "Opens the context menu")
+        0x5F => known("Sleep", "Puts the PC to sleep")
+        0x90 => known("Num Lock", "Toggles the numeric keypad")
+        0x91 => known("Scroll Lock", "Toggles scroll lock (mostly ignored)")
+        0xA0 => known("Left Shift", "Modifier — nothing on its own")
+        0xA1 => known("Right Shift", "Modifier — nothing on its own")
+        0xA2 => known("Left Ctrl", "Modifier — nothing on its own")
+        0xA3 => known("Right Ctrl", "Modifier — nothing on its own")
+        0xA4 => known("Left Alt", "Modifier — alone it focuses the app's menu bar")
+        0xA5 => known("Right Alt", "Modifier (AltGr on some layouts)")
+        0xA6 => known("Browser Back", "Navigates back (browsers, File Explorer, Settings)")
+        0xA7 => known("Browser Forward", "Navigates forward")
+        0xA8 => known("Browser Refresh", "Reloads the page")
+        0xA9 => known("Browser Stop", "Stops loading the page")
+        0xAA => known("Browser Search", "Opens Windows Search")
+        0xAB => known("Browser Favorites", "Opens favorites/bookmarks in the browser")
+        0xAC => known("Browser Home", "Opens the default browser's home page")
+        0xAD => known("Volume Mute", "Toggles system mute and shows the volume flyout")
+        0xAE => known("Volume Down", "Lowers system volume (2% per press) and shows the volume flyout")
+        0xAF => known("Volume Up", "Raises system volume (2% per press) and shows the volume flyout")
+        0xB0 => known("Next Track", "Skips to the next track in the active media app")
+        0xB1 => known("Previous Track", "Goes to the previous track in the active media app")
+        0xB2 => known("Media Stop", "Stops playback in the active media app")
+        0xB3 => known("Play/Pause", "Toggles play/pause in the active media app (Spotify, browser video, …)")
+        0xB4 => known("Launch Mail", "Opens the default mail app")
+        0xB5 => known("Launch Media", "Opens the default media player")
+        0xB6 => known("Launch App 1", "Opens File Explorer (This PC)")
+        0xB7 => known("Launch App 2", "Opens Calculator")
+        _ => .None
+    }
+}
+
+/// `System.Windows.Input.KeyInterop.KeyFromVirtualKey(vk).ToString()` for every key WPF knows: the fallback name.
+priv fn wpf_key_name(vk: u16) -> Option<str> {
+    match vk {
+        0x03 => .Some("Cancel")
+        0x08 => .Some("Back")
+        0x09 => .Some("Tab")
+        0x0C => .Some("Clear")
+        0x0D => .Some("Return")
+        0x10 => .Some("LeftShift")
+        0x11 => .Some("LeftCtrl")
+        0x12 => .Some("LeftAlt")
+        0x13 => .Some("Pause")
+        0x14 => .Some("Capital")
+        0x15 => .Some("KanaMode")
+        0x17 => .Some("JunjaMode")
+        0x18 => .Some("FinalMode")
+        0x19 => .Some("HanjaMode")
+        0x1B => .Some("Escape")
+        0x1C => .Some("ImeConvert")
+        0x1D => .Some("ImeNonConvert")
+        0x1E => .Some("ImeAccept")
+        0x1F => .Some("ImeModeChange")
+        0x20 => .Some("Space")
+        0x21 => .Some("PageUp")
+        0x22 => .Some("Next")
+        0x23 => .Some("End")
+        0x24 => .Some("Home")
+        0x25 => .Some("Left")
+        0x26 => .Some("Up")
+        0x27 => .Some("Right")
+        0x28 => .Some("Down")
+        0x29 => .Some("Select")
+        0x2A => .Some("Print")
+        0x2B => .Some("Execute")
+        0x2C => .Some("Snapshot")
+        0x2D => .Some("Insert")
+        0x2E => .Some("Delete")
+        0x2F => .Some("Help")
+        0x5B => .Some("LWin")
+        0x5C => .Some("RWin")
+        0x5D => .Some("Apps")
+        0x5F => .Some("Sleep")
+        0x6A => .Some("Multiply")
+        0x6B => .Some("Add")
+        0x6C => .Some("Separator")
+        0x6D => .Some("Subtract")
+        0x6E => .Some("Decimal")
+        0x6F => .Some("Divide")
+        0x90 => .Some("NumLock")
+        0x91 => .Some("Scroll")
+        0xA0 => .Some("LeftShift")
+        0xA1 => .Some("RightShift")
+        0xA2 => .Some("LeftCtrl")
+        0xA3 => .Some("RightCtrl")
+        0xA4 => .Some("LeftAlt")
+        0xA5 => .Some("RightAlt")
+        0xA6 => .Some("BrowserBack")
+        0xA7 => .Some("BrowserForward")
+        0xA8 => .Some("BrowserRefresh")
+        0xA9 => .Some("BrowserStop")
+        0xAA => .Some("BrowserSearch")
+        0xAB => .Some("BrowserFavorites")
+        0xAC => .Some("BrowserHome")
+        0xAD => .Some("VolumeMute")
+        0xAE => .Some("VolumeDown")
+        0xAF => .Some("VolumeUp")
+        0xB0 => .Some("MediaNextTrack")
+        0xB1 => .Some("MediaPreviousTrack")
+        0xB2 => .Some("MediaStop")
+        0xB3 => .Some("MediaPlayPause")
+        0xB4 => .Some("LaunchMail")
+        0xB5 => .Some("SelectMedia")
+        0xB6 => .Some("LaunchApplication1")
+        0xB7 => .Some("LaunchApplication2")
+        0xBA => .Some("Oem1")
+        0xBB => .Some("OemPlus")
+        0xBC => .Some("OemComma")
+        0xBD => .Some("OemMinus")
+        0xBE => .Some("OemPeriod")
+        0xBF => .Some("OemQuestion")
+        0xC0 => .Some("Oem3")
+        0xC1 => .Some("AbntC1")
+        0xC2 => .Some("AbntC2")
+        0xDB => .Some("OemOpenBrackets")
+        0xDC => .Some("Oem5")
+        0xDD => .Some("Oem6")
+        0xDE => .Some("OemQuotes")
+        0xDF => .Some("Oem8")
+        0xE2 => .Some("OemBackslash")
+        0xE5 => .Some("ImeProcessed")
+        0xF0 => .Some("OemAttn")
+        0xF1 => .Some("OemFinish")
+        0xF2 => .Some("OemCopy")
+        0xF3 => .Some("DbeSbcsChar")
+        0xF4 => .Some("OemEnlw")
+        0xF5 => .Some("OemBackTab")
+        0xF6 => .Some("DbeNoRoman")
+        0xF7 => .Some("DbeEnterWordRegisterMode")
+        0xF8 => .Some("DbeEnterImeConfigureMode")
+        0xF9 => .Some("EraseEof")
+        0xFA => .Some("Play")
+        0xFB => .Some("DbeNoCodeInput")
+        0xFC => .Some("NoName")
+        0xFD => .Some("Pa1")
+        0xFE => .Some("OemClear")
+        _ => .None
+    }
+}
+
+/// `text`, sent to the focused app as an app command.
+priv fn command(name: str, text: str) -> Option<Description> {
+    .Some(Description { name: name.clone(), behavior: "$text (sent to the focused app as WM_APPCOMMAND)" })
+}
+
+priv fn known_generic_desktop(usage: u16) -> Option<Description> {
+    match usage {
+        0x30 => known("X axis", "Horizontal position / movement")
+        0x31 => known("Y axis", "Vertical position / movement")
+        0x32 => known("Z axis", "Axis — used by games")
+        0x38 => known("Wheel", "Vertical scroll")
+        0x39 => known("Hat switch", "D-pad direction — used by games")
+        0x81 => known("System Power Down", "Runs the power-button action (sleep / shut down, per power settings)")
+        0x82 => known("System Sleep", "Puts the PC to sleep")
+        0x83 => known("System Wake Up", "Wakes the PC")
+        0x90 => known("D-pad Up", "Used by games")
+        0x91 => known("D-pad Down", "Used by games")
+        0x92 => known("D-pad Right", "Used by games")
+        0x93 => known("D-pad Left", "Used by games")
+        _ => .None
+    }
+}
+
+priv fn known_keyboard(usage: u16) -> Option<Description> {
+    match usage {
+        0x28 => known("Enter", "Activates / confirms")
+        0x29 => known("Escape", "Cancels / closes")
+        0x2C => known("Space", "Types a space / play-pause in video players")
+        0x4A => known("Home", "Goes to the start")
+        0x4B => known("Page Up", "Scrolls up one page")
+        0x4D => known("End", "Goes to the end")
+        0x4E => known("Page Down", "Scrolls down one page")
+        0x4F => known("Right arrow", "Moves right")
+        0x50 => known("Left arrow", "Moves left")
+        0x51 => known("Down arrow", "Moves down")
+        0x52 => known("Up arrow", "Moves up")
+        0x7F => known("Mute", "Toggles system mute")
+        0x80 => known("Volume Up", "Raises system volume")
+        0x81 => known("Volume Down", "Lowers system volume")
+        _ => .None
+    }
+}
+
+priv fn known_telephony(usage: u16) -> Option<Description> {
+    match usage {
+        0x20 => known("Hook Switch", "Answer / hang up — used by Teams/Zoom, ignored by Windows itself")
+        0x21 => known("Flash", "Call flash — used by calling apps")
+        0x24 => known("Redial", "Used by calling apps")
+        0x2F => known("Phone Mute", "Mic mute — used by Teams/Zoom")
+        _ => .None
+    }
+}
+
+priv fn known_consumer(usage: u16) -> Option<Description> {
+    match usage {
+        0x30 => known("Power", "Runs the power-button action (sleep / shut down, per power settings)")
+        0x32 => known("Sleep", "Puts the PC to sleep")
+        0x40 => known("Menu", "No default action on Windows")
+        0x41 => known("Menu Pick", "No default action on Windows")
+        0x42 => known("Menu Up", "No default action on Windows")
+        0x43 => known("Menu Down", "No default action on Windows")
+        0x44 => known("Menu Left", "No default action on Windows")
+        0x45 => known("Menu Right", "No default action on Windows")
+        0x46 => known("Menu Escape", "No default action on Windows")
+        0x65 => known("Camera Shutter (Snapshot)", "No default action on Windows (phones take a photo) — common on selfie remotes/rings")
+        0x6F => known("Brightness Up", "Increases display brightness (laptops / supported monitors)")
+        0x70 => known("Brightness Down", "Decreases display brightness (laptops / supported monitors)")
+        0xB0 => known("Play", "Starts playback in the active media app")
+        0xB1 => known("Pause", "Pauses playback in the active media app")
+        0xB2 => known("Record", "Starts recording in apps that support it")
+        0xB3 => known("Fast Forward", "Fast-forwards in the active media app")
+        0xB4 => known("Rewind", "Rewinds in the active media app")
+        0xB5 => known("Next Track", "Skips to the next track in the active media app")
+        0xB6 => known("Previous Track", "Goes to the previous track in the active media app")
+        0xB7 => known("Stop", "Stops playback in the active media app")
+        0xB8 => known("Eject", "Ejects the optical drive")
+        0xCD => known("Play/Pause", "Toggles play/pause in the active media app (Spotify, browser video, …)")
+        0xCF => known("Voice Command", "Starts voice input on some Windows versions; often ignored")
+        0xE0 => known("Volume (relative)", "Changes system volume by the reported amount")
+        0xE2 => known("Mute", "Toggles system mute and shows the volume flyout")
+        0xE9 => known("Volume Up", "Raises system volume (2% per press) and shows the volume flyout")
+        0xEA => known("Volume Down", "Lowers system volume (2% per press) and shows the volume flyout")
+        0x183 => known("AL Media Player", "Opens the default media player")
+        0x18A => known("AL Email", "Opens the default mail app")
+        0x192 => known("AL Calculator", "Opens Calculator")
+        0x194 => known("AL File Explorer", "Opens File Explorer (This PC)")
+        0x196 => known("AL Browser", "Opens the default web browser")
+        0x19E => known("AL Lock", "Locks the PC")
+        0x201 => command("AC New", "New document")
+        0x202 => command("AC Open", "Open")
+        0x203 => command("AC Close", "Close")
+        0x207 => command("AC Save", "Save")
+        0x208 => command("AC Print", "Print")
+        0x21A => command("AC Undo", "Undo")
+        0x21B => command("AC Copy", "Copy")
+        0x21C => command("AC Cut", "Cut")
+        0x21D => command("AC Paste", "Paste")
+        0x221 => known("AC Search", "Opens Windows Search")
+        0x223 => known("AC Home", "Opens the browser home page")
+        0x224 => command("AC Back", "Navigates back")
+        0x225 => command("AC Forward", "Navigates forward")
+        0x226 => command("AC Stop", "Stops loading")
+        0x227 => command("AC Refresh", "Reloads")
+        0x22A => command("AC Bookmarks", "Opens favorites")
+        0x22D => known("AC Zoom In", "Usually ignored by Windows")
+        0x22E => known("AC Zoom Out", "Usually ignored by Windows")
+        0x233 => known("AC Scroll Up", "Usually ignored by Windows")
+        0x234 => known("AC Scroll Down", "Usually ignored by Windows")
+        0x238 => known("AC Pan", "Horizontal scroll (when part of a mouse); otherwise ignored")
+        0x279 => command("AC Redo", "Redo")
+        _ => .None
+    }
+}
+
+priv fn known_digitizer(usage: u16) -> Option<Description> {
+    match usage {
+        0x30 => known("Tip Pressure", "Pen pressure")
+        0x32 => known("In Range", "Finger/pen is near the surface")
+        0x33 => known("Touch", "Finger touching the surface")
+        0x42 => known("Tip Switch (touch)", "Finger/pen touching the surface — Windows treats it as a tap/drag on the screen")
+        0x44 => known("Barrel Switch", "Pen side button — right-click")
+        0x45 => known("Eraser", "Pen eraser")
+        0x47 => known("Confidence", "Contact is a real finger (not a palm)")
+        0x48 => known("Contact Width", "Touch contact size")
+        0x49 => known("Contact Height", "Touch contact size")
+        0x51 => known("Contact ID", "Identifies each finger in multi-touch")
+        0x54 => known("Contact Count", "Number of fingers in this report")
+        0x56 => known("Scan Time", "Timestamp")
+        _ => .None
+    }
+}
+
+priv fn known_usage(page: u16, usage: u16) -> Option<Description> {
+    match page {
+        0x01 => known_generic_desktop(usage)
+        0x07 => known_keyboard(usage)
+        0x0B => known_telephony(usage)
+        0x0C => known_consumer(usage)
+        0x0D => known_digitizer(usage)
+        _ => .None
+    }
+}
+
+priv fn hex(x: u16, width: u64) -> str { idi.core.text.hex(x.to_u64(), width) }
+
+priv fn ascii(b: u8) -> str { std.text.from_scalar(b.to_u32()) }
+
+/// Name and default behavior of a virtual key.
+pub fn key_describe(vk: u16) -> Description {
+    if known_key(vk) is .Some(d) { return d.clone() }
+    if (vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5A) {
+        let c = ascii(vk.to_u8())
+        return Description { name: c.clone(), behavior: "Types '$c' in the focused text field (may trigger app shortcuts)" }
+    }
+    if vk >= 0x60 && vk <= 0x69 {
+        let n = vk - 0x60
+        return Description { name: "Numpad $n", behavior: "Types '$n' (or navigates when Num Lock is off)" }
+    }
+    if vk >= 0x70 && vk <= 0x87 {
+        return Description { name: "F${vk - 0x6F}", behavior: "Function key — app specific (F1 help, F5 refresh, F11 full screen…)" }
+    }
+    Description {
+        name: wpf_key_name(vk) ?? "VK 0x${hex(vk, 2)}"
+        behavior: "No well-known default — depends on the focused app"
+    }
+}
+
+/// Just the name of a virtual key.
+pub fn key_name(vk: u16) -> str { key_describe(vk).name.clone() }
+
+/// Human name of a usage page (`Consumer`, `Vendor`, `Page 0x42`...).
+pub fn page_name(page: u16) -> str {
+    match page {
+        0x01 => "Generic Desktop"
+        0x06 => "Generic Device"
+        0x07 => "Keyboard"
+        0x08 => "LED"
+        0x09 => "Button"
+        0x0B => "Telephony"
+        0x0C => "Consumer"
+        0x0D => "Digitizer"
+        p => if p >= 0xFF00 { "Vendor" } else { "Page 0x${hex(p, 2)}" }
+    }
+}
+
+/// Human name for a top-level collection, i.e. what kind of device it pretends to be.
+pub fn collection_name(page: u16, usage: u16) -> str {
+    match (page, usage) {
+        (0x01, 0x02) => "Mouse"
+        (0x01, 0x04) => "Joystick"
+        (0x01, 0x05) => "Gamepad"
+        (0x01, 0x06) => "Keyboard"
+        (0x01, 0x0C) => "Wireless Radio Controls (airplane mode key)"
+        (0x01, 0x80) => "System Control"
+        (0x0B, _) => "Telephony"
+        (0x0C, 0x01) => "Consumer Control (media keys)"
+        (0x0D, 0x02) => "Pen"
+        (0x0D, 0x04) => "Touch Screen"
+        (0x0D, 0x05) => "Touch Pad"
+        _ => "${page_name(page)} collection 0x${hex(usage, 2)}"
+    }
+}
+
+/// Name and default behavior of a usage.
+pub fn usage_describe(page: u16, usage: u16) -> Description {
+    if known_usage(page, usage) is .Some(d) { return d.clone() }
+    if page == 0x09 {
+        return Description {
+            name: "Button $usage"
+            behavior: "Generic HID button — Windows has no default action (games/apps may read it)"
+        }
+    }
+    if page == 0x07 && usage >= 0x04 && usage <= 0x1D {
+        let c = ascii('A' + (usage - 0x04).to_u8())
+        return Description { name: c.clone(), behavior: "Types '$c'" }
+    }
+    if page == 0x07 && usage >= 0x1E && usage <= 0x27 {
+        let n = (usage - 0x1D) % 10
+        return Description { name: "$n", behavior: "Types '$n'" }
+    }
+    if page >= 0xFF00 {
+        return Description {
+            name: "Vendor 0x${hex(usage, 2)}"
+            behavior: "Vendor-defined — only the manufacturer's app understands it; Windows ignores it"
+        }
+    }
+    Description { name: "${page_name(page)} 0x${hex(usage, 2)}", behavior: "No known default behavior on Windows" }
+}
+
+/// Consumer usages we can name but that Windows does nothing with.
+priv fn consumer_without_action(usage: u16) -> bool {
+    match usage {
+        0x40 | 0x41 | 0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x65 => true
+        0xB2 | 0xCF | 0x22D | 0x22E | 0x233 | 0x234 | 0x238 => true
+        _ => false
+    }
+}
+
+/// Whether Windows itself performs an action for this usage (volume, media, navigation, typing…).
+pub fn has_default_action(page: u16, usage: u16) -> bool {
+    match page {
+        0x01 => usage >= 0x81 && usage <= 0x83 // power / sleep / wake; axes and d-pads are for games
+        0x07 => true // keyboard keys always type or navigate
+        0x0C => known_consumer(usage).is_some() && !consumer_without_action(usage)
+        _ => false // buttons, telephony, digitizer bookkeeping, vendor pages
+    }
+}
+
+/// Usages that describe position/geometry rather than a deliberate button action.
+pub fn is_movement(page: u16, usage: u16) -> bool {
+    page == 0x0D || (page == 0x01 && usage >= 0x30 && usage <= 0x36)
+}

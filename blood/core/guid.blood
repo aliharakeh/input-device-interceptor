@@ -1,0 +1,76 @@
+namespace idi.core
+
+/// A GUID, written like .NET's default `"D"` format (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, lower case).
+///
+/// The words are in textual order (the first hex digit is the top nibble of `hi`), not in the mixed-endian
+/// layout of a Win32 `GUID`: use `from_fields` for that.
+@derive(Copy, Eq, Hash)
+pub struct Guid {
+    pub hi: u64 = 0
+    pub lo: u64 = 0
+}
+
+/// The all-zero GUID.
+pub fn Guid.nil() -> Guid { Guid {} }
+
+/// Builds a GUID from the fields of a Win32 `GUID`.
+pub fn Guid.from_fields(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> Guid {
+    let lo: u64 = 0
+    for b in d4 { lo = (lo << 8) | b.to_u64() }
+    Guid { hi: (d1.to_u64() << 32) | (d2.to_u64() << 16) | d3.to_u64(), lo }
+}
+
+/// A random (version 4) GUID, like .NET `Guid.NewGuid()`.
+pub fn Guid.random() -> Guid needs { std.sys.Random } fails { std.os.Errno } {
+    let u = std.Uuid.v4()?
+    Guid { hi: u.hi, lo: u.lo }
+}
+
+/// Reads the `D` format, optionally in braces (`B`) or parentheses (`P`), and the `N` format (32 hex digits),
+/// in either case. `.None` for anything else.
+pub fn Guid.parse(s: str) -> Option<Guid> {
+    let t = s.trim()
+    if (t.starts_with("{") && t.ends_with("}")) || (t.starts_with("(") && t.ends_with(")")) {
+        if t.len() < 2 { return .None }
+        t = t[1..t.len() - 1].clone()
+    }
+    let words: [u64; 2] = [0, 0]
+    let digits: u64 = 0
+    let dashed = t.len() == 36
+    if !dashed && t.len() != 32 { return .None }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if dashed && (i == 8 || i == 13 || i == 18 || i == 23) {
+            if b != '-' { return .None }
+        } else {
+            if !std.text.is_ascii_hexdigit(b) { return .None }
+            let w = digits / 16
+            words[w] = (words[w] << 4) | std.num.digit_value(b).to_u64()
+            digits += 1
+        }
+    }
+    .Some(Guid { hi: words[0], lo: words[1] })
+}
+
+/// The `D` format.
+pub fn Guid.to_text(g: Guid) -> str {
+    let h = std.text.fmt_hex_u64(g.hi, 16)
+    let l = std.text.fmt_hex_u64(g.lo, 16)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${l[0..4]}-${l[4..16]}"
+}
+
+impl Show for Guid {
+    fn show(x: Self, mut s: str) { s.push(x.to_text()) }
+}
+
+impl std.Json for Guid {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.to_text()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Guid fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Guid fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let text = std.json.get_str(bytes, mut at)?
+        if Guid.parse(text) is .Some(g) { return g }
+        fail std.json.Bad { at: start, field: .None, expected: "GUID", found: .Str }
+    }
+    fn absent() -> Guid fails { std.json.Bad } { Guid.nil() }
+}

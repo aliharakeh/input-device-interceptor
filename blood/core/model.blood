@@ -1,0 +1,195 @@
+/// Device and input data: `DeviceId`, `DeviceInfo`, `BluetoothDevice`, `EventTime` and `InputEvent`.
+namespace idi.core
+
+// ---------------------------------------------------------------------------------------------- time
+
+/// When an input happened: UTC milliseconds plus the local UTC offset at that time, so the core can write local
+/// wall-clock text without a time-zone database.
+@derive(Copy, Eq, Show)
+pub struct EventTime {
+    /// Milliseconds since the Unix epoch (UTC).
+    pub unix_ms: i64 = 0
+    /// Local offset from UTC in minutes (60 for UTC+1).
+    pub utc_offset_minutes: i32 = 0
+}
+
+/// Local time of day as `HH:mm:ss.fff`.
+pub fn EventTime.time_text(t: EventTime) -> str {
+    let day: i64 = 86_400_000
+    let ms = ((t.unix_ms + t.utc_offset_minutes.to_i64() * 60_000) % day + day) % day
+    let s = ""
+    pad(mut s, ms / 3_600_000, 2)
+    s.push(":")
+    pad(mut s, ms / 60_000 % 60, 2)
+    s.push(":")
+    pad(mut s, ms / 1000 % 60, 2)
+    s.push(".")
+    pad(mut s, ms % 1000, 3)
+    s
+}
+
+priv fn pad(mut s: str, n: i64, width: u64) { std.text.push_u64_pad_start(mut s, n.to_u64(), width, std.text.Char('0')) }
+
+// ---------------------------------------------------------------------------------------------- devices
+
+/// Identifies one input collection for the lifetime of the app. The platform uses the Raw Input handle value;
+/// collections read directly need ids that cannot collide with handles.
+@derive(Copy, Eq, Hash, Show)
+pub struct DeviceId { pub raw: u64 = 0 }
+
+/// Input that has no device handle (SendInput, remote desktop, virtual drivers).
+pub fn DeviceId.injected() -> DeviceId { DeviceId {} }
+
+pub fn DeviceId.is_injected(d: DeviceId) -> bool { d.raw == 0 }
+
+/// One Raw Input device (a HID top-level collection) without its handle or parsing state.
+@derive(Eq, Show)
+pub struct DeviceInfo {
+    /// Device interface path (`\\?\HID#...`), empty for the injected pseudo-device.
+    pub path: str = ""
+    pub name: str = ""
+    /// True when the device gave no product string and `name` is a placeholder.
+    pub name_is_fallback: bool = false
+    pub manufacturer: Option<str> = .None
+    /// What the collection is: Keyboard, Mouse, Consumer Control, Touch Screen...
+    pub kind: str = ""
+    /// `VID:PID` in upper-case hex, e.g. `046D:C52B`.
+    pub vid_pid: Option<str> = .None
+    pub is_bluetooth: bool = false
+    /// PnP container (physical device), shared by all collections of the same Bluetooth device.
+    pub container_id: Option<Guid> = .None
+}
+
+/// The pseudo-device for input without a device handle.
+pub fn DeviceInfo.injected() -> DeviceInfo {
+    DeviceInfo { name: "Injected input", kind: "No device handle (SendInput / remote desktop / virtual)" }
+}
+
+/// Entry for a collection the app reads itself because it is hidden from Windows (HidHide).
+pub fn DeviceInfo.direct(path: str, name: str, container_id: Option<Guid>, usage_page: u16, usage: u16) -> DeviceInfo {
+    DeviceInfo {
+        path: path.clone()
+        name: name.clone()
+        kind: "${idi.core.tables.collection_name(usage_page, usage)} (hidden from Windows)"
+        is_bluetooth: true
+        container_id
+    }
+}
+
+/// `"{name} · {kind}"`.
+pub fn DeviceInfo.display(d: DeviceInfo) -> str { "${d.name} · ${d.kind}" }
+
+/// Multi-line tooltip: name, kind, manufacturer, VID/PID, path.
+pub fn DeviceInfo.tooltip(d: DeviceInfo) -> str {
+    let maker = d.manufacturer.clone() ?? "?"
+    let ids = d.vid_pid.clone() ?? "?"
+    "${d.name}\n${d.kind}\nManufacturer: $maker\nVID/PID: $ids\n${d.path}"
+}
+
+/// The "device" line of the last-input card: the Bluetooth owner if known, else the collection.
+pub fn DeviceInfo.device_line(d: DeviceInfo, owner_name: Option<str>) -> str {
+    if owner_name is .Some(owner) { return "$owner (Bluetooth) · ${d.kind}" }
+    let bluetooth = if d.is_bluetooth { " · Bluetooth" } else { "" }
+    "${d.display()}$bluetooth"
+}
+
+// ---------------------------------------------------------------------------------------------- Bluetooth
+
+/// A paired Bluetooth device. Classic and LE endpoints of the same device are merged by container.
+@derive(Eq, Show)
+pub struct BluetoothDevice {
+    pub container_id: Guid = Guid.nil()
+    pub name: str = ""
+    pub is_connected: bool = false
+    /// "Bluetooth Classic", "Bluetooth LE" or "Classic + LE" (set by the watcher).
+    pub transport: str = ""
+    pub input_summary: str = ""
+    pub event_count: u64 = 0
+}
+
+/// `"Connected · {transport}"` / `"Not connected · {transport}"`.
+pub fn BluetoothDevice.status(b: BluetoothDevice) -> str {
+    let state = if b.is_connected { "Connected" } else { "Not connected" }
+    "$state · ${b.transport}"
+}
+
+/// The mapping scope key of this device (`bt:{container}`).
+pub fn BluetoothDevice.device_key(b: BluetoothDevice) -> str { device_key_bt(b.container_id) }
+
+/// `· Input: Mouse, Touch Screen` from the distinct kinds of a device's collections, or a hint when it has none.
+pub fn input_summary_text(kinds: Vec<str>, is_connected: bool) -> str {
+    let distinct: Vec<str> = []
+    for k in kinds { if !distinct.contains(k) { distinct.push(k.clone()) } }
+    if !distinct.is_empty() { return "· Input: ${std.text.join(distinct, ", ")}" }
+    if is_connected { "· No input interface" } else { "· Connect it to see its inputs" }
+}
+
+// ---------------------------------------------------------------------------------------------- events
+
+/// How close movement reports must be to be merged into one stream row.
+pub const MOVEMENT_MERGE_WINDOW_MS: i64 = 400
+/// Maximum rows kept in the stream.
+pub const MAX_EVENTS: u64 = 2000
+
+/// One decoded input: a button press or release, a scroll, a key, or movement.
+@derive(Eq, Show)
+pub struct InputEvent {
+    pub time: EventTime = EventTime {}
+    pub device: DeviceId = DeviceId {}
+    pub action: str = ""
+    pub name: str = ""
+    pub code: str = ""
+    pub behavior: str = ""
+    pub details: str = ""
+    /// Releases and key repeats, hidden unless "Releases & repeats" is on.
+    pub is_minor: bool = false
+    /// Pointer, touch or axis movement, only recorded when "Movement" is on.
+    pub is_movement: bool = false
+    pub is_relative: bool = false
+    pub dx: i32 = 0
+    pub dy: i32 = 0
+    /// Number of reports merged into this row.
+    pub reports: u32 = 1
+    /// Windows performs an action for it by default (kept by the "Applied" filter).
+    pub is_applied: bool = false
+    /// Identifies the input for mappings (see `idi.core.triggers`); `.None` if it can't be mapped.
+    pub trigger_id: Option<str> = .None
+}
+
+/// Local time as `HH:mm:ss.fff`.
+pub fn InputEvent.time_text(e: InputEvent) -> str { e.time.time_text() }
+
+/// Whether `next` should be merged into `e` (the newest stream row): both movement, same device and name, less
+/// than `MOVEMENT_MERGE_WINDOW_MS` apart.
+pub fn InputEvent.can_merge(e: InputEvent, next: InputEvent) -> bool {
+    e.is_movement && next.is_movement && e.device == next.device && e.name == next.name
+        && next.time.unix_ms - e.time.unix_ms < MOVEMENT_MERGE_WINDOW_MS
+}
+
+/// Collapses a stream of movement reports into a single row.
+pub fn InputEvent.merge_with(e: InputEvent, next: InputEvent) -> InputEvent {
+    let merged = next.clone()
+    merged.reports = e.reports + 1
+    if e.is_relative && next.is_relative {
+        merged.dx = e.dx.wrapping_add(next.dx)
+        merged.dy = e.dy.wrapping_add(next.dy)
+        merged.code = delta_text(merged.dx, merged.dy)
+        merged.details = "${merged.reports} reports"
+    } else {
+        merged.details = "${next.details} · ${merged.reports} reports"
+    }
+    merged
+}
+
+/// `Δ +5, -3`.
+pub fn delta_text(dx: i32, dy: i32) -> str {
+    "Δ ${idi.core.text.signed(dx.to_i64())}, ${idi.core.text.signed(dy.to_i64())}"
+}
+
+/// One tab-separated line for "Copy": time, action, name, code, behavior, device, VID:PID, details.
+pub fn InputEvent.tsv_row(e: InputEvent, device: DeviceInfo) -> str {
+    std.text.join([
+        e.time_text(), e.action.clone(), e.name.clone(), e.code.clone(), e.behavior.clone(),
+        device.display(), device.vid_pid.clone() ?? "", e.details.clone(),
+    ], "\t")
+}

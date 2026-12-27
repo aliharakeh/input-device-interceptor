@@ -1,0 +1,35 @@
+namespace idi.core.volume_tests
+
+test "entries are created once and disabled ones do not apply" {
+    let c = idi.core.Guid { lo: 7 }
+    let v = idi.core.VolumeDefaults {}
+    assert v.level_to_apply(c) == .None
+    let i = v.ensure(c, "Buds", 0.3)
+    v.devices[i].level = 1.7
+    assert v.level_to_apply(c) == .Some(1.0)
+    let again = v.ensure(c, "", 0.9)
+    v.devices[again].enabled = false
+    assert v.devices.len() == 1
+    assert v.devices[0].device_name == "Buds"
+    assert v.level_to_apply(c) == .None
+    v.remove(c)
+    assert v.devices.is_empty()
+}
+
+test "round trips and tolerates missing fields" {
+    let v = idi.core.VolumeDefaults {}
+    let _ = v.ensure(idi.core.Guid { lo: 42 }, "Headset", 0.25)
+    let text = std.json.encode(v)
+    assert text == "{\"Devices\":[{\"ContainerId\":\"00000000-0000-0000-0000-00000000002a\",\"DeviceName\":\"Headset\",\"Enabled\":true,\"Level\":0.25}]}"
+    assert std.json.decode<idi.core.VolumeDefaults>(text)? == v
+    let partial = std.json.decode<idi.core.VolumeDefaults>(
+        "{\"Devices\":[{\"ContainerId\":\"00000000-0000-0000-0000-00000000002a\"}]}")?
+    assert partial.devices[0].level == 0.5
+    assert partial.devices[0].enabled
+}
+
+test "percent text" {
+    assert idi.core.percent_text(0.424) == "42%"
+    assert idi.core.percent_text(0.0 / 0.0) == "0%"
+    assert idi.core.percent_text(2.0) == "100%"
+}

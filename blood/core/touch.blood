@@ -1,0 +1,99 @@
+/// Touch blocking preferences (`TouchBlockState`, saved in `touch-block.json`) and the `TouchBlockSession` that
+/// applies them to connected devices through a `TouchDriver` (HidHide).
+namespace idi.core
+
+/// A touch collection configured to be hidden while this app runs and its device is connected.
+@derive(Eq, std.Json, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct BlockedCollection {
+    pub device_key: str = ""
+    pub device_name: str = ""
+    pub interface_path: str = ""
+    /// PnP device instance id (what HidHide hides).
+    pub instance_id: str = ""
+    pub container_id: Option<Guid> = .None
+}
+
+/// Saved touch-blocking preferences.
+@derive(Eq, std.Json, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct TouchBlockState {
+    pub collections: Vec<BlockedCollection> = []
+    /// True when HidHide's global hiding was off and this app turned it on (so it turns it back off).
+    pub cloak_enabled_by_app: bool = false
+    /// Whether the app reads the hidden touch channel itself (needed for touch mappings).
+    pub read_while_blocked: bool = true
+}
+
+/// Changes the HidHide driver state. Calls are synchronous, so the platform runs the session on a worker.
+pub service TouchDriver {
+    /// Hides these device instances, and turns global hiding on when `enable_cloak`. True on success.
+    fn hide(instance_ids: Vec<str>, enable_cloak: bool) -> bool;
+    /// Unhides these device instances, and turns global hiding off when `disable_cloak`. True on success.
+    fn unhide(instance_ids: Vec<str>, disable_cloak: bool) -> bool;
+    /// Whether global hiding is on; `.None` if it can't be determined.
+    fn cloak_state() -> Option<bool>;
+}
+
+/// Applies saved preferences for connected devices without clearing them when the app exits. Callers serialize
+/// driver changes with manual block and allow operations. Instance ids compare case-insensitively.
+pub struct TouchBlockSession {
+    /// Upper-cased instance ids currently hidden by this session.
+    priv applied: Set<str> = Set.new()
+}
+
+pub fn TouchBlockSession.new() -> TouchBlockSession { TouchBlockSession {} }
+
+priv fn BlockedCollection.key(c: BlockedCollection) -> str { std.text.upper(c.instance_id) }
+
+/// Whether this session has hidden the entry's collection.
+pub fn TouchBlockSession.is_applied(s: TouchBlockSession, entry: BlockedCollection) -> bool {
+    s.applied.contains(entry.key())
+}
+
+/// Forgets that these entries are applied (after the user allowed touch again).
+pub fn TouchBlockSession.forget(mut s: TouchBlockSession, entries: Vec<BlockedCollection>) {
+    for e in entries { let _ = s.applied.remove(e.key()) }
+}
+
+/// Hides every connected entry not hidden yet; entries no longer connected are forgotten without touching the
+/// driver. Turns global hiding on, and records that the app owns it, if it was off. False when the driver state is
+/// unknown or hiding failed.
+pub fn TouchBlockSession.apply(
+    mut s: TouchBlockSession,
+    mut state: TouchBlockState,
+    connected: Vec<BlockedCollection>,
+) -> bool needs { TouchDriver } {
+    let present: Set<str> = Set.new()
+    let pending: Vec<str> = []
+    let added: Set<str> = Set.new()
+    for e in connected {
+        let key = e.key()
+        if !s.applied.contains(key) && added.insert(key.clone()) { pending.push(e.instance_id.clone()) }
+        let _ = present.insert(key)
+    }
+    s.applied.retain { k => present.contains(k) }
+    if pending.is_empty() { return true }
+    let .Some(cloak_on) = TouchDriver.cloak_state() else { return false }
+    if !TouchDriver.hide(pending, !cloak_on) { return false }
+    if !cloak_on { state.cloak_enabled_by_app = true }
+    s.applied.append(added)
+    true
+}
+
+/// Unhides the connected entries (on quit or when the user allows touch again) and releases global hiding if the
+/// app turned it on. On failure nothing is forgotten, so it can be retried.
+pub fn TouchBlockSession.restore(
+    mut s: TouchBlockSession,
+    mut state: TouchBlockState,
+    connected: Vec<BlockedCollection>,
+) -> bool needs { TouchDriver } {
+    if connected.is_empty() { return true }
+    let ids: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for e in connected { if seen.insert(e.key()) { ids.push(e.instance_id.clone()) } }
+    if !TouchDriver.unhide(ids, state.cloak_enabled_by_app) { return false }
+    state.cloak_enabled_by_app = false
+    s.forget(connected)
+    true
+}

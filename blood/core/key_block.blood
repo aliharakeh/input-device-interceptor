@@ -1,0 +1,136 @@
+/// The key-blocking state machine, with the caller's monotonic clock.
+///
+/// A low-level keyboard hook sees every key but not which device sent it; Raw Input knows the device but can't
+/// block. So the hook holds back candidate keys until the matching raw input arrives (or has already arrived):
+/// keys from a blocked device are swallowed, everything else is replayed with `SendInput`. Raw input normally
+/// arrives within a few milliseconds; if it never does, the key is replayed after `PENDING_TIMEOUT_MS`.
+///
+/// The platform calls `on_hook_key` from the hook, `note_raw` for every `RawKey`, and `expire` from a timer every
+/// `EXPIRE_INTERVAL_MS`, all on the same thread, and performs the returned `Replay`s.
+namespace idi.core
+
+/// A held-back key is replayed if raw input has not identified its device after this long.
+pub const PENDING_TIMEOUT_MS: u64 = 150
+/// A raw-input note waiting for its hook event is forgotten after this long.
+pub const RAW_NOTE_LIFETIME_MS: u64 = 300
+/// How often the platform should call `KeyBlocker.expire`.
+pub const EXPIRE_INTERVAL_MS: u64 = 30
+
+/// Which keys to block; `MappingEngine` implements it.
+pub trait BlockPolicy {
+    /// Whether any blocking rule exists for this virtual key.
+    fn is_candidate(p: Self, vk: u16) -> bool;
+    /// Whether this device's press of this key must be swallowed.
+    fn should_block(p: Self, device: DeviceInfo, vk: u16) -> bool;
+}
+
+/// One key event seen by the low-level keyboard hook (`KBDLLHOOKSTRUCT`).
+@derive(Copy, Eq, Show)
+pub struct HookKey {
+    pub vk: u16
+    /// Not `LLKHF_UP`.
+    pub down: bool
+    pub scan: u16 = 0
+    /// `LLKHF_EXTENDED`.
+    pub extended: bool = false
+    /// `dwExtraInfo` carries the app's own `SendInput` signature: never touch our own input.
+    pub ours: bool = false
+}
+
+/// What the hook must do with a key.
+@derive(Copy, Eq, Show)
+pub enum HookDecision {
+    /// Call the next hook (Windows performs the key).
+    Pass
+    /// Return 1: the key is swallowed, or held back for a later `Replay`.
+    Swallow
+}
+
+/// A held-back key event to send again with `SendInput` (with the app's signature).
+@derive(Copy, Eq, Show)
+pub struct Replay {
+    pub vk: u16
+    pub scan: u16
+    pub up: bool
+    pub extended: bool
+}
+
+@derive(Copy)
+priv struct RawNote { vk: u16, down: bool, block: bool, time: u64 }
+
+@derive(Copy)
+priv struct PendingKey { key: HookKey, time: u64 }
+
+priv fn PendingKey.replay(p: PendingKey) -> Replay {
+    Replay { vk: p.key.vk, scan: p.key.scan, up: !p.key.down, extended: p.key.extended }
+}
+
+/// Suppresses key events (including media keys Windows synthesizes from HID consumer controls), but only when they
+/// come from a device that has a "block default" mapping. Times are monotonic milliseconds.
+pub struct KeyBlocker {
+    priv raw_notes: Vec<RawNote> = []
+    priv pending: Vec<PendingKey> = []
+    priv held_blocked: Set<u16> = Set.new()
+}
+
+pub fn KeyBlocker.new() -> KeyBlocker { KeyBlocker {} }
+
+/// Called from Raw Input with the virtual key a device produced. Returns the key to replay when it resolves a
+/// held-back key from a device that must not be blocked.
+pub fn KeyBlocker.note_raw<P: BlockPolicy>(
+    mut kb: KeyBlocker,
+    policy: P,
+    device: DeviceInfo,
+    vk: u16,
+    down: bool,
+    now_ms: u64,
+) -> Option<Replay> {
+    if !policy.is_candidate(vk) { return .None }
+    let block = policy.should_block(device, vk)
+    if kb.pending.find_index({ p => p.key.vk == vk && p.key.down == down }) is .Some(i) {
+        if (try kb.pending.remove(i)) is .Ok(p) {
+            kb.track(vk, down, block)
+            return if block { .None } else { .Some(p.replay()) }
+        }
+    }
+    kb.raw_notes.push(RawNote { vk, down, block, time: now_ms })
+    .None
+}
+
+/// Decides what the low-level hook does with a key.
+pub fn KeyBlocker.on_hook_key<P: BlockPolicy>(mut kb: KeyBlocker, policy: P, key: HookKey, now_ms: u64) -> HookDecision {
+    if key.ours || !policy.is_candidate(key.vk) { return .Pass }
+    // Auto-repeat of a key we're already blocking.
+    if key.down && kb.held_blocked.contains(key.vk) { return .Swallow }
+    if kb.raw_notes.find_index({ n => n.vk == key.vk && n.down == key.down }) is .Some(i) {
+        if (try kb.raw_notes.remove(i)) is .Ok(note) {
+            kb.track(key.vk, key.down, note.block)
+            return if note.block { .Swallow } else { .Pass }
+        }
+    }
+    // Raw input hasn't told us the device yet: hold the key back and decide when it does.
+    kb.pending.push(PendingKey { key, time: now_ms })
+    .Swallow
+}
+
+/// Forgets stale raw notes and returns the held-back keys whose device never showed up, oldest first.
+pub fn KeyBlocker.expire(mut kb: KeyBlocker, now_ms: u64) -> Vec<Replay> {
+    kb.raw_notes.retain { n => now_ms <= n.time + RAW_NOTE_LIFETIME_MS }
+    let replays = [p.replay() for p in kb.pending if now_ms > p.time + PENDING_TIMEOUT_MS]
+    kb.pending.retain { p => now_ms <= p.time + PENDING_TIMEOUT_MS }
+    replays
+}
+
+/// Whether keys are waiting for raw input (the platform may skip the timer when idle).
+pub fn KeyBlocker.has_pending(kb: KeyBlocker) -> bool { !kb.pending.is_empty() || !kb.raw_notes.is_empty() }
+
+/// Whether `vk` is currently held down by a blocked device.
+pub fn KeyBlocker.is_held_blocked(kb: KeyBlocker, vk: u16) -> bool { kb.held_blocked.contains(vk) }
+
+priv fn KeyBlocker.track(mut kb: KeyBlocker, vk: u16, down: bool, blocked: bool) {
+    if blocked && down {
+        let _ = kb.held_blocked.insert(vk)
+    } else if !down {
+        let _ = kb.held_blocked.remove(vk)
+    }
+}

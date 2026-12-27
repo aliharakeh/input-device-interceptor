@@ -1,0 +1,68 @@
+/// Names devices from their interface path during enumeration.
+namespace idi.core.naming
+
+priv const HID_INTERFACE_GUID: str = "{4d1e55b2-f16f-11cf-88cb-001111000030}"
+priv const KEYBOARD_INTERFACE_GUID: str = "{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"
+priv const MOUSE_INTERFACE_GUID: str = "{378de44c-56ef-11d1-bc8c-00a0c91405dd}"
+
+priv fn contains_fold(s: str, needle: str) -> bool {
+    try { let _ = std.text.find_fold_from(s, needle, 0)?; true } catch { NotFound { .. } => false }
+}
+
+/// Keyboards and mice report their keyboard or mouse interface path; `HidD_*` needs the HID interface.
+pub fn to_hid_interface_path(path: str) -> str {
+    if !std.text.ascii_lower_str(path).starts_with(r"\\?\hid#") { return path.clone() }
+    for guid in [KEYBOARD_INTERFACE_GUID, MOUSE_INTERFACE_GUID] {
+        let at = std.text.find_fold_from(path, guid, 0) ?? path.len()
+        if at < path.len() { return "${path[0..at]}$HID_INTERFACE_GUID" }
+    }
+    path.clone()
+}
+
+/// Bluetooth Classic HID, Bluetooth LE HID (HOGP), or a BTHENUM/BTHLE enumerated path.
+pub fn is_bluetooth_path(path: str) -> bool {
+    contains_fold(path, "00001124-0000-1000-8000-00805F9B34FB")
+        || contains_fold(path, "00001812-0000-1000-8000-00805F9B34FB")
+        || contains_fold(path, "BTHENUM")
+        || contains_fold(path, "BTHLE")
+}
+
+/// `VID:PID` from a HID device's attributes, e.g. `046D:C52B`.
+pub fn vid_pid_text(vendor: u32, product: u32) -> str {
+    "${idi.core.text.hex(vendor.to_u64(), 4)}:${idi.core.text.hex(product.to_u64(), 4)}"
+}
+
+/// `VID:PID` parsed from a keyboard or mouse path (`VID_046D&PID_C52B`, or `VID&02046d_PID&b023` for BLE).
+pub fn vid_pid_from_path(path: str) -> Option<str> {
+    let vid = hex_after(path, "VID", 4, 6)?
+    let pid = hex_after(path, "PID", 4, 4)?
+    .Some("${vid[vid.len() - 4..]}:$pid")
+}
+
+/// Name used when the device has no product string: `Bluetooth device (VID:PID)`, `Virtual device`, ...
+pub fn fallback_name(path: str, is_bluetooth: bool, vid_pid: Option<str>) -> str {
+    let base = if is_bluetooth {
+        "Bluetooth device"
+    } else if contains_fold(path, r"\\?\ROOT#") {
+        "Virtual device"
+    } else {
+        "Unnamed device"
+    }
+    if vid_pid is .Some(v) { "$base ($v)" } else { base }
+}
+
+/// The first match of `{prefix}[_&]([0-9A-F]{min,max})`, ignoring case, in upper case.
+priv fn hex_after(path: str, prefix: str, min: u64, max: u64) -> Option<str> {
+    let s = std.text.ascii_upper_str(path)
+    let i: u64 = 0
+    while i + prefix.len() < s.len() {
+        let sep = i + prefix.len()
+        if std.text.matches_at(s, i, prefix) && (s.byte(sep) == '_' || s.byte(sep) == '&') {
+            let end = sep + 1
+            while end < s.len() && end - sep <= max && std.text.is_ascii_hexdigit(s.byte(end)) { end += 1 }
+            if end - sep - 1 >= min { return .Some(s[sep + 1..end].clone()) }
+        }
+        i += 1
+    }
+    .None
+}

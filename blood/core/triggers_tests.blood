@@ -1,0 +1,57 @@
+namespace idi.core.triggers_tests
+
+test "ids" {
+    assert idi.core.triggers.key(0xAF) == "key:AF"
+    assert idi.core.triggers.key(0x5) == "key:05"
+    assert idi.core.triggers.key(0x1AF) == "key:1AF"
+    assert idi.core.triggers.hid(0x0C, 0xE9) == "hid:000C:00E9"
+    assert idi.core.triggers.mouse(1) == "mouse:0001"
+    assert idi.core.triggers.wheel(true) == "wheel:up"
+    assert idi.core.triggers.wheel(false) == "wheel:down"
+    assert idi.core.triggers.hwheel(true) == "hwheel:right"
+    assert idi.core.triggers.hwheel(false) == "hwheel:left"
+    assert idi.core.triggers.gesture(true, "up") == "touch:up"
+    assert idi.core.triggers.gesture(false, "left") == "drag:left"
+}
+
+test "labels, with malformed ids unchanged" {
+    let cases: Vec<(str, str)> = [
+        ("key:AF", "Key: Volume Up"), ("key:41", "Key: A"),
+        ("hid:000C:00E9", "Volume Up (Consumer)"), ("hid:0009:0002", "Button 2 (Button)"),
+        ("mouse:0001", "Left click"), ("mouse:0100", "Forward button (X2)"), ("mouse:0002", "mouse:0002"),
+        ("wheel:up", "Mouse wheel up"), ("hwheel:left", "Mouse wheel left"),
+        ("touch:tap", "Touch: tap"), ("touch:up", "Touch: swipe up"), ("drag:right", "Mouse: drag right"),
+        ("other:x", "other:x"), ("key:zz", "key:zz"), ("key:12345", "key:12345"), ("hid:000C", "hid:000C"), ("", ""),
+    ]
+    for c in cases { std.test.assert_eq(c.0, idi.core.triggers.describe(c.0), c.1) }
+}
+
+test "what can be blocked, and why not" {
+    assert idi.core.triggers.blockable_vk("key:AF") == .Some(0xAF)
+    assert idi.core.triggers.blockable_vk("hid:000C:00E9") == .Some(0xAF)
+    assert idi.core.triggers.blockable_vk("hid:000C:00B7") == .Some(0xB2)
+    for id in ["hid:000C:0065", "hid:0007:00E9", "touch:up", "mouse:0001", "wheel:up", "hid:000C", ""] {
+        assert !idi.core.triggers.can_block(id)
+    }
+    assert idi.core.triggers.can_block("key:20")
+    let nothing = "Windows does nothing with this input, so there's nothing to block"
+    let cases: Vec<(str, str)> = [
+        ("touch:up", "Touch is blocked for the whole device — use \"Block touch from Windows\" above"),
+        ("hid:000C:006F", "Windows handles this input internally; apps can't block it"),
+        ("hid:000C:0065", nothing.clone()), ("hid:0009:0001", nothing.clone()),
+        ("mouse:0001", "Blocking mouse input isn't supported yet"), ("drag:up", "Blocking mouse input isn't supported yet"),
+    ]
+    for c in cases { std.test.assert_eq(c.0, idi.core.triggers.why_cant_block(c.0), c.1) }
+}
+
+test "suggestions follow the device's collections" {
+    assert idi.core.triggers.suggested([]).is_empty()
+    assert idi.core.triggers.suggested(["Touch Screen (hidden from Windows)"])
+        == ["touch:up", "touch:down", "touch:left", "touch:right", "touch:tap"]
+    assert idi.core.triggers.suggested(["Consumer Control (media keys)", "Mouse"]) == [
+        "hid:000C:00E9", "hid:000C:00EA", "hid:000C:00E2", "hid:000C:00CD", "hid:000C:00B5", "hid:000C:00B6",
+        "wheel:up", "wheel:down", "mouse:0001", "mouse:0004", "mouse:0010", "mouse:0040", "mouse:0100",
+    ]
+    // "Mouse" must match exactly.
+    assert idi.core.triggers.suggested(["Mouse (hidden from Windows)"]).is_empty()
+}

@@ -1,0 +1,37 @@
+namespace idi.core.guid_tests
+
+priv fn same(text: str, g: idi.core.Guid) -> bool { idi.core.Guid.parse(text) == .Some(g) }
+
+test "formats and parses the D, B, P and N forms" {
+    let g = idi.core.Guid.parse("3F2504E0-4F89-11D3-9A0C-0305E82C3301") ?? idi.core.Guid.nil()
+    assert g.to_text() == "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+    assert "$g" == g.to_text()
+    assert same("{3f2504e0-4f89-11d3-9a0c-0305e82c3301}", g)
+    assert same("(3f2504e0-4f89-11d3-9a0c-0305e82c3301)", g)
+    assert same("3f2504e04f8911d39a0c0305e82c3301", g)
+    let bad: Vec<str> = [
+        "", "{", "{}", "3f2504e0-4f89-11d3-9a0c-0305e82c330", "3f2504e0x4f89-11d3-9a0c-0305e82c3301",
+        "3f2504e0-4f89-11d3-9a0c-0305e82c330g", "+f2504e0-4f89-11d3-9a0c-0305e82c3301",
+    ]
+    for b in bad { assert idi.core.Guid.parse(b).is_none() }
+    assert idi.core.Guid.nil().to_text() == "00000000-0000-0000-0000-000000000000"
+    assert idi.core.Guid.from_fields(0x3f2504e0, 0x4f89, 0x11d3, [0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33, 0x01]) == g
+}
+
+test "JSON is the D form and any other text is refused" {
+    let text = "\"0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9\""
+    let g = std.json.decode<idi.core.Guid>(text.replace("a1b2c", "A1B2C"))?
+    assert std.json.encode(g) == text
+    assert (try std.json.decode<idi.core.Guid>("\"nope\"")).is_err()
+    assert (try std.json.decode<idi.core.Guid>("7")).is_err()
+}
+
+test "random GUIDs are version 4" {
+    provide { std.sys.Random.Live } {
+        let a = idi.core.Guid.random()?
+        assert a != idi.core.Guid.random()?
+        let s = a.to_text()
+        assert s[14..15] == "4"
+        assert "89ab".contains(s[19..20])
+    }
+}

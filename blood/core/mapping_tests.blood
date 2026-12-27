@@ -1,0 +1,183 @@
+namespace idi.core.mapping_tests
+
+priv const RING_KEY: str = "bt:0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+priv const TOUCH_KEY: str = r"dev:\\?\HID#ring&col03"
+
+priv fn container() -> idi.core.Guid { idi.core.Guid { hi: 0x0a1b2c3d4e5f6071, lo: 0x8293a4b5c6d7e8f9 } }
+
+priv fn ring_touch() -> idi.core.DeviceInfo {
+    idi.core.DeviceInfo { path: r"\\?\HID#ring&col03", name: "Ring", kind: "Touch Screen", container_id: .Some(container()) }
+}
+
+priv fn ring_consumer() -> idi.core.DeviceInfo {
+    idi.core.DeviceInfo { path: r"\\?\HID#ring&col02", kind: "Consumer Control (media keys)", ..ring_touch() }
+}
+
+priv fn keyboard() -> idi.core.DeviceInfo {
+    idi.core.DeviceInfo { path: r"\\?\HID#kbd", name: "Keyboard", kind: "Keyboard" }
+}
+
+priv fn rule(key: str, trigger: str) -> idi.core.MappingRule {
+    idi.core.MappingRule { device_key: key.clone(), device_name: "Ring", trigger_id: trigger.clone() }
+}
+
+priv fn event(device: u64, trigger: str) -> idi.core.InputEvent {
+    idi.core.InputEvent {
+        device: idi.core.DeviceId { raw: device }
+        action: "Pressed"
+        name: "Volume Up"
+        behavior: "Raises system volume"
+        trigger_id: .Some(trigger.clone())
+    }
+}
+
+test "rule texts" {
+    let r = rule("bt:x", "hid:000C:00E9")
+    assert r.summary() == "Scroll down 3"
+    r.operation = .ScrollUp
+    r.scroll_amount = 2.5
+    assert r.summary() == "Scroll up 2.5"
+    r.scroll_amount = 1.0 / 3.0
+    assert r.summary() == "Scroll up 0.33"
+    r.operation = .Keyboard
+    assert r.summary() == "Space"
+    r.modifiers = idi.core.Modifiers { ctrl: true, alt: true, shift: true, win: true }
+    r.key_vk = 0x41
+    assert r.key_combo_text() == "Ctrl+Alt+Shift+Win+A"
+    r.key_vk = 0x6B // not in the list: its table name
+    r.modifiers = idi.core.Modifiers { ctrl: true, shift: true }
+    assert r.summary() == "Ctrl+Shift+Add"
+    r.operation = .BlockOnly
+    assert r.summary() == "Nothing"
+    assert r.trigger_label() == "Volume Up (Consumer)"
+    assert r.can_block()
+    assert r.block_hint() == "Stop Windows' default action for this input (only for this device)"
+    r.trigger_id = "touch:up"
+    assert !r.can_block()
+    assert r.block_hint() == "Touch is blocked for the whole device — use \"Block touch from Windows\" above"
+    assert !r.is_scroll() && !r.is_keyboard()
+}
+
+test "shortcut keys and operations" {
+    let keys = idi.core.shortcut_keys()
+    assert keys.len() == 15 + 26 + 10 + 12 + 9
+    assert keys[0].name == "Space" && keys[0].vk == 0x20
+    assert keys[15].name == "A" && keys[15].vk == 0x41
+    assert keys[41].name == "0" && keys[41].vk == 0x30
+    assert keys[51].name == "F1" && keys[51].vk == 0x70
+    assert keys[71].name == "Print Screen" && keys[71].vk == 0x2C
+    assert idi.core.shortcut_key_name(0xB3) == "Play/Pause"
+    assert idi.core.shortcut_key_name(0xB2) == "Media Stop"
+    assert idi.core.MappingOperation.Keyboard.label() == "Keyboard shortcut"
+    assert idi.core.menu_operations()[0] == .ScrollDown
+}
+
+test "actions are clamped" {
+    let r = rule("", "wheel:up")
+    r.scroll_amount = 500.0
+    assert r.action() == .Some(.Scroll { notches: -100.0 })
+    r.operation = .ScrollUp
+    r.scroll_amount = 0.0
+    assert r.action() == .Some(.Scroll { notches: 0.1 })
+    r.scroll_amount = -5.0
+    assert r.action() == .Some(.Scroll { notches: 0.1 })
+    r.operation = .Keyboard
+    r.modifiers.ctrl = true
+    assert r.action() == .Some(.KeyCombo { modifiers: idi.core.Modifiers { ctrl: true }, vk: 0x20 })
+    r.operation = .BlockOnly
+    assert r.action() == .None
+}
+
+test "device keys and scope" {
+    assert idi.core.device_key_bt(container()) == RING_KEY
+    assert idi.core.device_key_dev("p") == "dev:p"
+    let bt = rule(RING_KEY, "touch:up")
+    let dev = rule(TOUCH_KEY, "touch:up")
+    assert bt.in_scope(ring_touch()) && bt.in_scope(ring_consumer()) && !bt.in_scope(keyboard())
+    assert dev.in_scope(ring_touch()) && !dev.in_scope(ring_consumer())
+    // No container yet: only `dev:` rules match.
+    let unresolved = ring_touch()
+    unresolved.container_id = .None
+    assert !bt.in_scope(unresolved) && dev.in_scope(unresolved)
+    // Keys compare exactly.
+    assert !rule("bt:0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9", "touch:up").in_scope(ring_touch())
+}
+
+test "matching needs the scope, the trigger and both switches" {
+    let disabled = rule(RING_KEY, "touch:up")
+    disabled.enabled = false
+    let engine = idi.core.MappingEngine.new([
+        rule(RING_KEY, "touch:up"), disabled, rule(TOUCH_KEY, "touch:up"), rule(RING_KEY, "touch:down"),
+    ])
+    let fired = engine.matching(event(1, "touch:up"), ring_touch())
+    assert fired == [rule(RING_KEY, "touch:up"), rule(TOUCH_KEY, "touch:up")]
+    // Other collection of the same Bluetooth device: only the bt-scoped rule.
+    assert engine.matching(event(2, "touch:up"), ring_consumer()).len() == 1
+    // Unrelated device, no trigger, injected input: nothing.
+    assert engine.matching(event(3, "touch:up"), keyboard()).is_empty()
+    let plain = event(1, "touch:up")
+    plain.trigger_id = .None
+    assert engine.matching(plain, ring_touch()).is_empty()
+    assert engine.matching(event(0, "touch:up"), ring_touch()).is_empty()
+    engine.set_enabled(false)
+    assert engine.matching(event(1, "touch:up"), ring_touch()).is_empty()
+    engine.set_enabled(true)
+    assert engine.matching(event(1, "touch:up"), ring_touch()).len() == 2
+    assert engine.count_for(RING_KEY) == 3
+}
+
+test "blocking follows the rules and the switch" {
+    let vol = rule(RING_KEY, "hid:000C:00E9")
+    vol.block_default = true
+    let space = rule(r"dev:\\?\HID#kbd", "key:20")
+    space.block_default = true
+    space.enabled = false
+    let touch = rule(RING_KEY, "touch:up")
+    touch.block_default = true // not blockable: ignored
+    let engine = idi.core.MappingEngine.new([vol, space, rule(RING_KEY, "hid:000C:00EA"), touch])
+    assert engine.is_candidate(0xAF)
+    assert !engine.is_candidate(0x20) // rule disabled
+    assert !engine.is_candidate(0xAE) // doesn't block
+    assert engine.should_block(ring_consumer(), 0xAF)
+    assert !engine.should_block(keyboard(), 0xAF)
+    assert !engine.should_block(ring_consumer(), 0xAE)
+    engine.edit { mut rules => rules[1].enabled = true }
+    assert engine.is_candidate(0x20)
+    assert engine.should_block(keyboard(), 0x20)
+    assert !engine.should_block(ring_consumer(), 0x20)
+    engine.set_enabled(false)
+    assert !engine.is_candidate(0xAF)
+    assert !engine.should_block(ring_consumer(), 0xAF)
+    engine.set_enabled(true)
+    engine.edit { mut rules => rules.clear() }
+    assert !engine.is_candidate(0xAF)
+}
+
+test "fired rules rewrite the event" {
+    let blocked = rule("", "hid:000C:00E9")
+    blocked.block_default = true
+    blocked.operation = .ScrollUp
+    let plain = rule("", "hid:000C:00E9")
+    let e = event(1, "hid:000C:00E9")
+    e.apply_fired([])
+    assert e == event(1, "hid:000C:00E9")
+    e.apply_fired([blocked.clone()])
+    assert e.action == "Pressed → Scroll up 3"
+    assert e.behavior == "Mapped to Scroll up 3; Windows default blocked (Raises system volume)"
+    assert e.is_applied
+    let both = event(1, "hid:000C:00E9")
+    both.apply_fired([plain.clone(), blocked])
+    assert both.action == "Pressed → Scroll down 3, Scroll up 3"
+    assert both.behavior == "Mapped to Scroll down 3, Scroll up 3; Windows default blocked (Raises system volume)"
+    let one = event(1, "hid:000C:00E9")
+    one.apply_fired([plain])
+    assert one.behavior == "Mapped to Scroll down 3; Windows default still runs: Raises system volume"
+}
+
+test "operations read names in any case and numbers" {
+    assert std.json.encode(idi.core.MappingOperation.BlockOnly) == "\"BlockOnly\""
+    assert std.json.decode<idi.core.MappingOperation>("\"keyboard\"")? == .Keyboard
+    assert std.json.decode<idi.core.MappingOperation>("1")? == .ScrollUp
+    assert (try std.json.decode<idi.core.MappingOperation>("\"Jump\"")).is_err()
+    assert (try std.json.decode<idi.core.MappingOperation>("7")).is_err()
+}

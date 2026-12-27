@@ -1,0 +1,80 @@
+namespace idi.core.tables_tests
+
+priv fn key(vk: u16) -> (str, str) {
+    let d = idi.core.tables.key_describe(vk)
+    (d.name.clone(), d.behavior.clone())
+}
+
+priv fn usage(page: u16, usage: u16) -> (str, str) {
+    let d = idi.core.tables.usage_describe(page, usage)
+    (d.name.clone(), d.behavior.clone())
+}
+
+test "known keys and key ranges" {
+    assert key(0xAF).0 == "Volume Up"
+    assert key(0xAF).1 == "Raises system volume (2% per press) and shows the volume flyout"
+    assert key(0x41).0 == "A"
+    assert key(0x5A).1 == "Types 'Z' in the focused text field (may trigger app shortcuts)"
+    assert key(0x30).0 == "0"
+    assert key(0x65).0 == "Numpad 5"
+    assert key(0x65).1 == "Types '5' (or navigates when Num Lock is off)"
+    assert key(0x70).0 == "F1"
+    assert key(0x87).0 == "F24"
+    assert key(0x7B).1 == "Function key — app specific (F1 help, F5 refresh, F11 full screen…)"
+}
+
+test "keys without a description fall back to WPF names" {
+    assert key(0x6B).0 == "Add"
+    assert key(0xBA).0 == "Oem1"
+    assert key(0xBB).0 == "OemPlus"
+    assert key(0x0C).0 == "Clear"
+    assert key(0x01).0 == "VK 0x01"
+    assert key(0xFF).0 == "VK 0xFF"
+    assert key(0x100).0 == "VK 0x100"
+    assert key(0x6B).1 == "No well-known default — depends on the focused app"
+    assert idi.core.tables.key_name(0x6B) == "Add"
+}
+
+test "usage names" {
+    assert usage(0x0C, 0xE9).0 == "Volume Up"
+    assert usage(0x0C, 0x21B).1 == "Copy (sent to the focused app as WM_APPCOMMAND)"
+    assert usage(0x09, 3).0 == "Button 3"
+    assert usage(0x09, 3).1 == "Generic HID button — Windows has no default action (games/apps may read it)"
+    assert usage(0x07, 0x04).0 == "A"
+    assert usage(0x07, 0x04).1 == "Types 'A'"
+    assert usage(0x07, 0x1D).0 == "Z"
+    assert usage(0x07, 0x1E).0 == "1"
+    assert usage(0x07, 0x27).0 == "0"
+    assert usage(0x07, 0x27).1 == "Types '0'"
+    assert usage(0xFF00, 0x01).0 == "Vendor 0x01"
+    assert usage(0x0C, 0x123).0 == "Consumer 0x123"
+    assert usage(0x42, 0x05).0 == "Page 0x42 0x05"
+    assert usage(0x42, 0x05).1 == "No known default behavior on Windows"
+}
+
+test "page and collection names" {
+    assert idi.core.tables.page_name(0x0C) == "Consumer"
+    assert idi.core.tables.page_name(0xFF42) == "Vendor"
+    assert idi.core.tables.page_name(0x20) == "Page 0x20"
+    assert idi.core.tables.collection_name(0x0D, 0x04) == "Touch Screen"
+    assert idi.core.tables.collection_name(0x0B, 0x05) == "Telephony"
+    assert idi.core.tables.collection_name(0x0C, 0x01) == "Consumer Control (media keys)"
+    assert idi.core.tables.collection_name(0xFF00, 0x01) == "Vendor collection 0x01"
+    assert idi.core.tables.collection_name(0x01, 0x07) == "Generic Desktop collection 0x07"
+}
+
+test "default actions and movement" {
+    assert idi.core.tables.has_default_action(0x0C, 0xE9)
+    assert !idi.core.tables.has_default_action(0x0C, 0x65) // camera shutter
+    assert !idi.core.tables.has_default_action(0x0C, 0x123) // unknown consumer
+    assert idi.core.tables.has_default_action(0x07, 0x99)
+    assert idi.core.tables.has_default_action(0x01, 0x82)
+    assert !idi.core.tables.has_default_action(0x01, 0x30)
+    assert !idi.core.tables.has_default_action(0x09, 1)
+    assert !idi.core.tables.has_default_action(0x0D, 0x42)
+    assert idi.core.tables.is_movement(0x0D, 0x42)
+    assert idi.core.tables.is_movement(0x01, 0x30)
+    assert idi.core.tables.is_movement(0x01, 0x36)
+    assert !idi.core.tables.is_movement(0x01, 0x38)
+    assert !idi.core.tables.is_movement(0x0C, 0xE0)
+}

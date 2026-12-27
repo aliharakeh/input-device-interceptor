@@ -1,0 +1,208 @@
+namespace idi.core.store_tests
+
+// The fixtures are what the C# app wrote (System.Text.Json, WriteIndented, JsonStringEnumConverter).
+
+priv fn cs_mappings() -> str {
+    std.text.join([
+        "[",
+        "  {",
+        "    \"Id\": \"3f2504e0-4f89-11d3-9a0c-0305e82c3301\",",
+        "    \"DeviceKey\": \"bt:0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9\",",
+        "    \"DeviceName\": \"Ring\",",
+        "    \"TriggerId\": \"touch:up\",",
+        "    \"Enabled\": true,",
+        "    \"BlockDefault\": false,",
+        "    \"ScrollAmount\": 2.5,",
+        "    \"Ctrl\": false,",
+        "    \"Alt\": false,",
+        "    \"Shift\": false,",
+        "    \"Win\": false,",
+        "    \"KeyVk\": 32,",
+        "    \"Operation\": \"ScrollDown\"",
+        "  },",
+        "  {",
+        "    \"Id\": \"00000000-0000-0000-0000-000000000001\",",
+        "    \"DeviceKey\": \"dev:\\\\\\\\?\\\\HID#VID_046D\\u0026PID_C52B\\u0026MI_01\\u0026Col02#8\\u00262a\\u00260\\u00260001#{4d1e55b2-f16f-11cf-88cb-001111000030}\",",
+        "    \"DeviceName\": \"Mouse \\u003Cx\\u003E \\u0027q\\u0027\",",
+        "    \"TriggerId\": \"hid:000C:00E9\",",
+        "    \"Enabled\": false,",
+        "    \"BlockDefault\": true,",
+        "    \"ScrollAmount\": 3,",
+        "    \"Ctrl\": true,",
+        "    \"Alt\": false,",
+        "    \"Shift\": true,",
+        "    \"Win\": false,",
+        "    \"KeyVk\": 65,",
+        "    \"Operation\": \"Keyboard\"",
+        "  }",
+        "]",
+    ], "\n")
+}
+
+priv fn cs_touch() -> str {
+    std.text.join([
+        "{",
+        "  \"Collections\": [",
+        "    {",
+        "      \"DeviceKey\": \"bt:0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9\",",
+        "      \"DeviceName\": \"Ring\",",
+        "      \"InterfacePath\": \"\\\\\\\\?\\\\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID\\u002602046d_PID\\u0026b023\\u0026Col03#a\\u00261\\u00260\\u00260002#{4d1e55b2-f16f-11cf-88cb-001111000030}\",",
+        "      \"InstanceId\": \"HID\\\\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID\\u002602046D_PID\\u0026B023\\u0026COL03\\\\A\\u00261\\u00260\\u00260002\",",
+        "      \"ContainerId\": \"0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9\"",
+        "    },",
+        "    {",
+        "      \"DeviceKey\": \"dev:x\",",
+        "      \"DeviceName\": \"Other\",",
+        "      \"InterfacePath\": \"p\",",
+        "      \"InstanceId\": \"i\",",
+        "      \"ContainerId\": null",
+        "    }",
+        "  ],",
+        "  \"CloakEnabledByApp\": true,",
+        "  \"ReadWhileBlocked\": false",
+        "}",
+    ], "\n")
+}
+
+priv const CONTAINER: str = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+
+test "reads the C# app's mappings" {
+    provide { std.sys.Random.Live } {
+        let rules = idi.core.rules_from_json(cs_mappings())?
+        assert rules.len() == 2
+        let a = rules[0].clone()
+        assert a.id.to_text() == "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+        assert a.device_key == "bt:$CONTAINER"
+        assert a.trigger_id == "touch:up" && a.scroll_amount == 2.5 && a.operation == .ScrollDown
+        assert a.enabled && !a.block_default
+        let b = rules[1].clone()
+        assert b.device_key
+            == r"dev:\\?\HID#VID_046D&PID_C52B&MI_01&Col02#8&2a&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        assert b.device_name == "Mouse <x> 'q'"
+        assert !b.enabled && b.block_default
+        assert b.modifiers == idi.core.Modifiers { ctrl: true, shift: true }
+        assert b.key_vk == 0x41 && b.operation == .Keyboard && b.scroll_amount == 3.0
+        assert b.summary() == "Ctrl+Shift+A"
+    }
+}
+
+/// The property names of indented JSON, in order.
+priv fn names(json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in json.split("\n") {
+        let l = line.trim()
+        if l.starts_with("\"") { out.push(std.text.replace(l, "\"", "\n").trim().split("\n")[0].clone()) }
+    }
+    out
+}
+
+test "writes mappings in the same layout" {
+    provide { std.sys.Random.Live } {
+        let rules = idi.core.rules_from_json(cs_mappings())?
+        let json = idi.core.rules_to_json(rules)
+        // Same property names and order, same indentation; only escaping and `3` vs `3.0` may differ.
+        assert names(json) == names(cs_mappings())
+        assert json.starts_with("[\n  {\n    \"Id\": \"3f2504e0-4f89-11d3-9a0c-0305e82c3301\",\n    \"DeviceKey\"")
+        assert json.contains("\"Operation\": \"Keyboard\"")
+        assert json.contains("\"ScrollAmount\": 2.5,")
+        assert idi.core.rules_from_json(json)? == rules
+    }
+}
+
+test "partial mappings take defaults and a new id" {
+    provide { std.sys.Random.Live } {
+        let rules = idi.core.rules_from_json("[{\"TriggerId\":\"wheel:up\",\"DeviceKey\":null},{\"Id\":null}]")?
+        assert rules[0].trigger_id == "wheel:up" && rules[0].device_key == ""
+        assert rules[0].enabled && rules[0].scroll_amount == 3.0 && rules[0].key_vk == 0x20
+        assert rules[0].id != idi.core.Guid.nil() && rules[0].id != rules[1].id
+    }
+}
+
+test "reads and writes touch blocking" {
+    let state = idi.core.touch_block_from_json(cs_touch())?
+    assert state.cloak_enabled_by_app && !state.read_while_blocked
+    assert state.collections.len() == 2
+    assert state.collections[0].container_id == idi.core.Guid.parse(CONTAINER)
+    assert state.collections[0].instance_id
+        == r"HID\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&02046D_PID&B023&COL03\A&1&0&0002"
+    assert state.collections[1].container_id.is_none()
+    let json = std.json.encode_pretty(state)
+    assert json.contains("\"ContainerId\": null")
+    assert json.contains("\"ContainerId\": \"$CONTAINER\"")
+    assert json.ends_with("  \"CloakEnabledByApp\": true,\n  \"ReadWhileBlocked\": false\n}")
+    assert idi.core.touch_block_from_json(json)? == state
+    // Missing properties take the defaults.
+    let partial = idi.core.touch_block_from_json("{\"Collections\":[{\"InstanceId\":\"x\"}]}")?
+    assert partial.read_while_blocked && !partial.cloak_enabled_by_app
+    assert partial.collections[0] == idi.core.BlockedCollection { instance_id: "x" }
+}
+
+test "settings files" {
+    assert idi.core.settings_from_json("{\n  \"CloseToTray\": false\n}")? == idi.core.AppSettings { close_to_tray: false }
+    let s = idi.core.AppSettings { theme: .Dark, reduce_motion: true }
+    let json = idi.core.settings_to_json(s)
+    assert json == "{\n  \"CloseToTray\": true,\n  \"Theme\": \"Dark\",\n  \"ReduceMotion\": true\n}"
+    assert idi.core.settings_from_json(json)? == s
+    let odd = idi.core.settings_from_json("{\"Theme\":\"light\",\"Unknown\":1}")?
+    assert odd.theme == .Light && odd.close_to_tray
+    assert idi.core.settings_from_json("{\"Theme\":\"Neon\"}")?.theme == .System
+    assert idi.core.settings_from_json("{\"Theme\":2}")?.theme == .System
+    assert idi.core.settings_from_json("{\"Theme\":null,\"Gpu\":3}")? == idi.core.AppSettings {}
+    assert !idi.core.settings_from_json("\u{feff}{\"CloseToTray\": false}")?.close_to_tray
+}
+
+test "GPU choice and start minimized" {
+    let choices: Vec<idi.core.GpuChoice> = [.Auto, .LowPower, .HighPerformance, .Adapter { name: "NVIDIA GeForce RTX 4070" }]
+    for g in choices { assert idi.core.GpuChoice.from_text(g.to_text()) == g }
+    assert idi.core.GpuChoice.from_text("Adapter:  ") == .Auto
+    assert idi.core.GpuChoice.from_text("nonsense") == .Auto
+    let s = idi.core.AppSettings { start_minimized: true, gpu: .HighPerformance }
+    let json = idi.core.settings_to_json(s)
+    assert json.contains("\"StartMinimized\": true") && json.contains("\"Gpu\": \"HighPerformance\"")
+    assert idi.core.settings_from_json(json)? == s
+}
+
+test "files round trip" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let store = idi.core.Store { dir: "/data/nested" }
+        // Missing files: defaults, and no problem to report.
+        let missing = store.load_mappings()
+        assert missing.value.is_empty() && missing.problem.is_none()
+        assert store.load_touch_block().value == idi.core.TouchBlockState {}
+        assert store.load_settings().value == idi.core.AppSettings {}
+        assert store.load_volumes().value == idi.core.VolumeDefaults {}
+
+        let rules = idi.core.rules_from_json(cs_mappings())?
+        store.save_mappings(rules)?
+        assert store.load_mappings().value == rules
+        let state = idi.core.touch_block_from_json(cs_touch())?
+        store.save_touch_block(state)?
+        assert store.load_touch_block().value == state
+        let settings = idi.core.AppSettings { close_to_tray: false, theme: .Light, hidden_devices: ["bt:$CONTAINER"] }
+        store.save_settings(settings)?
+        assert store.load_settings().value == settings
+        let volumes = idi.core.VolumeDefaults {}
+        let _ = volumes.ensure(idi.core.Guid { hi: 1, lo: 2 }, "Buds", 0.25)
+        store.save_volumes(volumes)?
+        assert store.load_volumes().value == volumes
+
+        // Invalid, null or empty content: defaults; invalid content is reported.
+        std.sys.write_text(store.mappings_path(), "{ not json")?
+        let bad = store.load_mappings()
+        assert bad.value.is_empty() && bad.problem.is_some()
+        std.sys.write_text(store.touch_block_path(), "null")?
+        let null = store.load_touch_block()
+        assert null.value == idi.core.TouchBlockState {} && null.problem.is_none()
+        std.sys.write_text(store.settings_path(), "")?
+        assert store.load_settings().value == idi.core.AppSettings {}
+    }
+}
+
+test "the data folder" {
+    provide { std.sys.Env.Test } {
+        assert idi.core.Store.from_env() == .None
+        std.sys.Env.TestControl.set("APPDATA", "/roaming")
+        assert idi.core.Store.from_env() == .Some(idi.core.Store { dir: "/roaming/InputDeviceInterceptor" })
+    }
+    assert idi.core.Store { dir: "d" }.settings_path() == "d/settings.json"
+}

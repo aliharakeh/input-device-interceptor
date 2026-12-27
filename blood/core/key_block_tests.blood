@@ -1,0 +1,127 @@
+namespace idi.core.key_block_tests
+
+priv const VOL_UP: u16 = 0xAF
+
+/// Blocks VOL_UP from the device named "ring"; VOL_UP is the only candidate.
+@derive(Copy)
+priv struct RingPolicy {}
+
+impl idi.core.BlockPolicy for RingPolicy {
+    fn is_candidate(_p: Self, vk: u16) -> bool { vk == VOL_UP }
+    fn should_block(_p: Self, device: idi.core.DeviceInfo, vk: u16) -> bool { vk == VOL_UP && device.name == "ring" }
+}
+
+priv fn hook(mut kb: idi.core.KeyBlocker, vk: u16, down: bool, now: u64) -> idi.core.HookDecision {
+    kb.on_hook_key(RingPolicy {}, idi.core.HookKey { vk, down, scan: 0x30, extended: true }, now)
+}
+
+priv fn raw(mut kb: idi.core.KeyBlocker, device: str, down: bool, now: u64) -> Option<idi.core.Replay> {
+    kb.note_raw(RingPolicy {}, idi.core.DeviceInfo { name: device.clone() }, VOL_UP, down, now)
+}
+
+priv fn replay(up: bool) -> idi.core.Replay { idi.core.Replay { vk: VOL_UP, scan: 0x30, up, extended: true } }
+
+test "other keys and our own input pass" {
+    let kb = idi.core.KeyBlocker.new()
+    assert hook(mut kb, 0x41, true, 0) == .Pass
+    assert kb.on_hook_key(RingPolicy {}, idi.core.HookKey { vk: VOL_UP, down: true, ours: true }, 0) == .Pass
+    assert kb.note_raw(RingPolicy {}, idi.core.DeviceInfo { name: "ring" }, 0x41, true, 0) == .None
+    assert !kb.has_pending()
+}
+
+test "raw input first, from the blocked device" {
+    let kb = idi.core.KeyBlocker.new()
+    assert raw(mut kb, "ring", true, 0) == .None
+    assert hook(mut kb, VOL_UP, true, 2) == .Swallow
+    assert kb.is_held_blocked(VOL_UP)
+    // Auto-repeat while held: swallowed without needing raw input.
+    assert hook(mut kb, VOL_UP, true, 300) == .Swallow
+    assert hook(mut kb, VOL_UP, true, 330) == .Swallow
+    assert raw(mut kb, "ring", false, 400) == .None
+    assert hook(mut kb, VOL_UP, false, 401) == .Swallow
+    assert !kb.is_held_blocked(VOL_UP)
+    assert !kb.has_pending()
+    assert kb.expire(10_000).is_empty()
+}
+
+test "raw input first, from another device" {
+    let kb = idi.core.KeyBlocker.new()
+    assert raw(mut kb, "keyboard", true, 0) == .None
+    assert hook(mut kb, VOL_UP, true, 1) == .Pass
+    assert !kb.is_held_blocked(VOL_UP)
+    // Without a note the next press is held back again: it isn't the repeat of a blocked key.
+    assert hook(mut kb, VOL_UP, true, 50) == .Swallow
+    assert kb.has_pending()
+}
+
+test "hook first, then the blocked device" {
+    let kb = idi.core.KeyBlocker.new()
+    assert hook(mut kb, VOL_UP, true, 0) == .Swallow
+    assert raw(mut kb, "ring", true, 3) == .None
+    assert kb.is_held_blocked(VOL_UP)
+    assert kb.expire(1_000).is_empty() // resolved: nothing replays
+    assert hook(mut kb, VOL_UP, false, 1_100) == .Swallow
+    assert raw(mut kb, "ring", false, 1_101) == .None
+    assert !kb.is_held_blocked(VOL_UP)
+    assert !kb.has_pending()
+}
+
+test "hook first, then another device: the key is replayed" {
+    let kb = idi.core.KeyBlocker.new()
+    assert hook(mut kb, VOL_UP, true, 0) == .Swallow
+    assert raw(mut kb, "keyboard", true, 4) == .Some(replay(false))
+    assert hook(mut kb, VOL_UP, false, 80) == .Swallow
+    assert raw(mut kb, "keyboard", false, 81) == .Some(replay(true))
+    assert !kb.has_pending()
+}
+
+test "unresolved keys time out and replay in order" {
+    let kb = idi.core.KeyBlocker.new()
+    assert hook(mut kb, VOL_UP, true, 0) == .Swallow
+    assert hook(mut kb, VOL_UP, false, 10) == .Swallow
+    assert kb.expire(150).is_empty() // exactly the timeout: still waiting
+    assert kb.expire(151) == [replay(false)]
+    assert kb.expire(161) == [replay(true)]
+    assert !kb.has_pending()
+    // Both expiring in the same tick come out down first, then up.
+    let _ = hook(mut kb, VOL_UP, true, 1_000)
+    let _ = hook(mut kb, VOL_UP, false, 1_005)
+    assert kb.expire(2_000) == [replay(false), replay(true)]
+    // Late raw input for an expired key just leaves a note that expires.
+    assert raw(mut kb, "ring", true, 2_010) == .None
+    let _ = kb.expire(2_310)
+    assert kb.has_pending() // 300 ms: still kept
+    let _ = kb.expire(2_311)
+    assert !kb.has_pending()
+}
+
+test "a stale raw note does not decide a later key" {
+    let kb = idi.core.KeyBlocker.new()
+    let _ = raw(mut kb, "ring", true, 0)
+    let _ = kb.expire(400)
+    // The note is gone: the key is held back instead of swallowed for good.
+    assert hook(mut kb, VOL_UP, true, 401) == .Swallow
+    assert !kb.is_held_blocked(VOL_UP)
+    assert kb.expire(600).len() == 1
+}
+
+test "notes match the direction" {
+    let kb = idi.core.KeyBlocker.new()
+    // An "up" note does not decide a "down" key.
+    let _ = raw(mut kb, "ring", false, 0)
+    assert hook(mut kb, VOL_UP, true, 1) == .Swallow
+    assert raw(mut kb, "keyboard", true, 2) == .Some(replay(false))
+    // The earlier "up" note from the ring still decides the release.
+    assert hook(mut kb, VOL_UP, false, 3) == .Swallow
+    assert !kb.has_pending()
+}
+
+test "the mapping engine is a policy" {
+    let engine = idi.core.MappingEngine.new([idi.core.MappingRule {
+        device_key: idi.core.device_key_dev("ring-path"), trigger_id: "key:AF", block_default: true,
+    }])
+    let kb = idi.core.KeyBlocker.new()
+    let _ = kb.note_raw(engine, idi.core.DeviceInfo { path: "ring-path" }, VOL_UP, true, 0)
+    assert kb.on_hook_key(engine, idi.core.HookKey { vk: VOL_UP, down: true }, 1) == .Swallow
+    assert kb.on_hook_key(engine, idi.core.HookKey { vk: 0xAE, down: true }, 1) == .Pass
+}

@@ -1,0 +1,7 @@
+/// `idi.core`: the pure logic of Input Device Interceptor. No Windows API and no UI, so every rule here is
+/// tested on any OS. It reads and writes files only through `std.sys.Fs`.
+Package {
+    name: "idi.core"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Random]
+}

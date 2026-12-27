@@ -7,6 +7,21 @@ Workspace: `rust/crates/core` = `idi-core` (pure logic), `rust/crates/platform` 
 `rust/app` = `input-device-interceptor` (UI, binary `InputDeviceInterceptor`). Design notes and the history of
 the rewrite from C# are in `docs/rust-rewrite-plan.md` and `docs/rust-rewrite-progress.md`.
 
+## Blood rewrite (in progress)
+
+`blood/` is a rewrite of the app in [Blood](https://github.com/anomalyco/blood). Follow `docs/blood-rewrite-plan.md` and
+report in `docs/blood-rewrite-progress.md`. The Rust app is still the one that ships: until the switchover phase,
+leave `rust/` alone and never put a Blood build in `publish/`. `tools/Build-Blood.ps1` builds into `blood/target/`,
+which is ignored by Git and not a deliverable.
+
+Run from `blood/`; all must pass with no findings:
+
+```powershell
+blood check
+blood lint
+blood test
+```
+
 ## Checks
 
 Run from `rust/`; all must pass for the crates you touch:
