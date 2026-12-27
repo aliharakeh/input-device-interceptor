@@ -157,4 +157,10 @@ pub layer Desktop.Freedesktop: Desktop needs { std.sys.Process, std.sys.Fs, std.
         (try std.sys.Fs.write_atomic(path, std.bytes.of_str(autostart_entry(exe)))) is .Ok(_)
     }
     fn open_url(url: str) -> bool { output_of("xdg-open", [url.clone()]).is_some() }
+    fn prefers_dark() -> bool {
+        match output_of("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"]) {
+            .Some(t) => t.contains("dark")
+            .None => true
+        }
+    }
 }

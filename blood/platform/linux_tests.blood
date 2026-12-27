@@ -220,7 +220,10 @@ test "devices come, send and go" {
         assert got[0].trigger_id == .Some("hid:000C:00E9") && got[0].is_applied && got[0].name == "Volume Up"
         assert got[1].is_minor && got[1].action == "Released"
 
-        // Movement in one read becomes one event.
+        // Movement in one read becomes one event, and is only told when asked for.
+        Control.feed("event1", [ev(2, 0, 2), ev(0, 0, 0)])
+        assert events(turn(mut e, 15)).is_empty()
+        let _ = e.command(.ReportMovement { on: true })
         for _ in 0..5 { Control.feed("event1", [ev(2, 0, 2), ev(2, 1, -1), ev(0, 0, 0)]) }
         Control.feed("event1", [ev(1, 0x110, 1), ev(0, 0, 0)])
         Control.feed("event1", [ev(1, 0x110, 0), ev(0, 0, 0)])

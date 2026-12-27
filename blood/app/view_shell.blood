@@ -1,0 +1,403 @@
+/// The window: the sidebar, the header, the signal card, the tabs and the toasts.
+namespace idi.app
+
+pub const SIDEBAR_WIDTH: f32 = 280.0
+const MARGIN: f32 = 24.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>, system_dark: bool) {
+    let p = Palette.of(s.is_dark(system_dark))
+    let root = v.style(ui.Style { bg: .Some(p.bg) })
+    let width = std.num.max<f32>(v.vp().w - SIDEBAR_WIDTH - 2.0 * MARGIN, 320.0)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        if !(s.popup is .Closed | .Key { .. }) {
+            // Under the popup, over everything else: a click beside the popup closes it.
+            let beside = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()) })
+            v.stack("beside", ui.Box { w: .Fill, h: .Fill, style: beside }) { mut v =>
+                v.on_click(.OpenPopup { popup: .Closed })
+                v.decorative()
+            }
+        }
+        v.row("window", ui.Box.fill()) { mut v =>
+            sidebar(s, mut v, p)
+            let main = v.style(ui.Style { pad: ui.Insets { left: MARGIN, right: MARGIN, top: 20.0, bottom: 20.0 } })
+            v.col("workspace", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: main }) { mut v =>
+                header(s, mut v, p, width)
+                problems(s, mut v, p)
+                signal_card(s, mut v, p, width)
+                if !(s.selection is .Nothing) {
+                    tabs(s, mut v, p)
+                    match s.section {
+                        .Stream => stream(s, mut v, p, width)
+                        .Mappings => mappings(s, mut v, p, width)
+                        .Touch => touch(s, mut v, p)
+                        .Sound => sound(s, mut v, p, width)
+                    }
+                }
+            }
+        }
+        if s.popup is .Key { id } { key_picker(s, mut v, p, id) }
+        if s.settings_open { settings(s, mut v, p) }
+        toasts(s, mut v, p)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- sidebar
+
+/// One line of the sidebar.
+priv struct SideRow {
+    key: str
+    title: str
+    subtitle: str = ""
+    count: u64 = 0
+    what: Selection
+    pulse: bool = false
+    dot: ui.Color
+    hollow: bool = false
+    depth: f32 = 0.0
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.surface) })
+    v.row("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR_WIDTH }, h: .Fill, style: st }) { mut v =>
+        let inner = v.style(ui.Style { pad: ui.Insets { left: 8.0, right: 8.0, top: 14.0, bottom: 10.0 } })
+        v.col("inside", ui.Box { w: .Fill, h: .Fill, gap: 4.0, style: inner }) { mut v =>
+            brand(mut v, p)
+            v.scroll("devices", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v => device_list(s, mut v, p) }
+            footer(s, mut v, p)
+        }
+        let edge = v.style(ui.Style { bg: .Some(p.weak_line) })
+        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: edge })
+    }
+}
+
+priv fn brand(mut v: ui.View<Msg>, p: Palette) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 6.0 } })
+    v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st }) { mut v =>
+        let tile = v.style(ui.Style { bg: .Some(p.raised), border: .Some(p.line), border_w: 1.0, radius: 7.0 })
+        v.row("mark", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+            let ring = v.style(ui.Style { corners: .Circle, border: .Some(p.accent), border_w: 1.5 })
+            v.row("ring", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                dot(mut v, "dot", p.accent, 3.0, false)
+            }
+        }
+        word(mut v, "name", "Input Device Interceptor", strong_font(), p.text)
+    }
+}
+
+priv fn dot(mut v: ui.View<Msg>, key: str, color: ui.Color, size: f32, hollow: bool) {
+    let st = if hollow {
+        v.style(ui.Style { corners: .Circle, border: .Some(color), border_w: 1.5 })
+    } else {
+        v.style(ui.Style { corners: .Circle, bg: .Some(color) })
+    }
+    v.rect(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st })
+}
+
+priv fn section_title(mut v: ui.View<Msg>, p: Palette, key: str, title: str, count: u64) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 8.0, right: 8.0, top: 10.0, bottom: 4.0 } })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: st }) { mut v =>
+        word(mut v, "title", title, ui.Font.sized(12.0, ui.FACE_MEDIUM), p.muted)
+        word(mut v, "count", "$count", caption_font(), p.faint)
+    }
+}
+
+priv fn empty_line(mut v: ui.View<Msg>, p: Palette, key: str, text: str) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 10.0, top: 4.0, bottom: 4.0 } })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: st }) { mut v => say(mut v, "text", text, caption_font(), p.faint) }
+}
+
+priv fn bluetooth_row(s: State, p: Palette, i: u64) -> SideRow {
+    let b = s.bluetooth[i].container_id
+    let pulse = s.devices.find_index({ d => d.pulse_until > 0 && d.info.container_id == .Some(b) }).is_some()
+    SideRow {
+        key: "bt-$b", title: s.bluetooth[i].name.clone(), subtitle: s.bluetooth[i].status()
+        count: s.bluetooth[i].event_count, what: .Bluetooth { container: b }, pulse
+        dot: if s.bluetooth[i].is_connected { p.info } else { p.faint }, hollow: !s.bluetooth[i].is_connected
+    }
+}
+
+priv fn device_row(s: State, p: Palette, i: u64, inside: bool) -> SideRow {
+    let id = s.devices[i].id
+    SideRow {
+        key: "dev-${id.raw}"
+        title: if inside { s.devices[i].info.kind.clone() } else { s.device_name(s.devices[i].info) }
+        subtitle: if inside { "" } else { s.devices[i].info.kind.clone() }
+        count: s.devices[i].count, what: .Device { id }, pulse: s.devices[i].pulse_until > 0
+        dot: p.muted, depth: if inside { 16.0 } else { 0.0 }
+    }
+}
+
+priv fn device_list(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let shown: Vec<u64> = [i for i in 0..s.bluetooth.len() if !s.is_hidden(s.bluetooth[i].device_key())]
+    let gone: Vec<u64> = [i for i in 0..s.bluetooth.len() if s.is_hidden(s.bluetooth[i].device_key())]
+    section_title(mut v, p, "bluetooth-title", "Bluetooth", shown.len())
+    if shown.is_empty() { empty_line(mut v, p, "no-bluetooth", "No paired Bluetooth devices") }
+    for i in shown {
+        let c = s.bluetooth[i].container_id
+        let open = s.expanded.contains(c)
+        side_row(s, mut v, p, bluetooth_row(s, p, i)) { mut v =>
+            icon_button(
+                mut v, p, "expand", if open { "Hide inputs" } else { "Show inputs" }, if open { .Down } else { .Right }
+                .ToggleExpanded { container: c },
+            )
+        }
+        if open { for k in s.collections(c) { side_row(s, mut v, p, device_row(s, p, k, true), { mut _v => {} }) } }
+    }
+    let inputs = s.other_inputs()
+    let others: Vec<u64> = [i for i in inputs if !s.is_hidden(idi.core.device_key_dev(s.devices[i].info.path))]
+    let hidden: Vec<u64> = [i for i in inputs if s.is_hidden(idi.core.device_key_dev(s.devices[i].info.path))]
+    section_title(mut v, p, "others-title", "Other inputs", others.len())
+    if others.is_empty() { empty_line(mut v, p, "no-others", "Nothing else is sending input") }
+    for i in others { side_row(s, mut v, p, device_row(s, p, i, false), { mut _v => {} }) }
+    if gone.is_empty() && hidden.is_empty() { return }
+    let label = "Hidden ${gone.len() + hidden.len()}"
+    press(mut v, "hidden-title", label, Look { w: .Fill, pad: 8.0, center: false, hover: p.hover }, .ToggleHiddenList) { mut v =>
+        word(mut v, "label", label, ui.Font.sized(12.0, ui.FACE_MEDIUM), p.muted)
+        v.space()
+        draw_icon(mut v, "chevron", if s.show_hidden { .Down } else { .Right }, 10.0, p.muted)
+    }
+    if !s.show_hidden { return }
+    for i in gone {
+        let key = s.bluetooth[i].device_key()
+        side_row(s, mut v, p, bluetooth_row(s, p, i)) { mut v =>
+            icon_button(mut v, p, "unhide", "Unhide", .Eye, .Unhide { key: key.clone() })
+        }
+    }
+    for i in hidden {
+        let key = idi.core.device_key_dev(s.devices[i].info.path)
+        side_row(s, mut v, p, device_row(s, p, i, false)) { mut v =>
+            icon_button(mut v, p, "unhide", "Unhide", .Eye, .Unhide { key: key.clone() })
+        }
+    }
+}
+
+priv fn side_row(s: State, mut v: ui.View<Msg>, p: Palette, r: SideRow, trailing: |mut ui.View<Msg>| -> ()) {
+    let selected = s.selection == r.what
+    let tall = !r.subtitle.is_empty()
+    let height: f32 = if tall { 46.0 } else { 30.0 }
+    v.row(r.key, ui.Box { w: .Fill, h: .Fixed { pt: height }, align: .Center }) { mut v =>
+        let look = Look {
+            w: .Fill, h: height, center: false, pad: 8.0, hover: p.hover
+            bg: if selected { p.wash(p.text, 0.10) } else { ui.Color.clear() }
+        }
+        press(mut v, "select", "${r.title} ${r.subtitle}", look, .Select { what: r.what }) { mut v =>
+            v.spacer("indent", .Fixed { pt: r.depth }, .Fixed { pt: 1.0 })
+            let halo = v.style(ui.Style {
+                corners: .Circle, border_w: 1.5, border: .Some(if r.pulse { p.accent } else { ui.Color.clear() })
+            })
+            v.row("status", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: halo }) { mut v =>
+                dot(mut v, "dot", r.dot, 8.0, r.hollow)
+            }
+            let ink = if selected || !tall { p.text } else { p.wash(p.text, 0.85) }
+            v.col("names", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                let room = SIDEBAR_WIDTH - r.depth - if r.count > 0 { 112.0 } else { 78.0 }
+                line(mut v, "title", r.title, if r.depth > 0.0 { body_font() } else { strong_font() }, ink, room)
+                if tall { line(mut v, "subtitle", r.subtitle, caption_font(), p.muted, room) }
+            }
+            if r.count > 0 { pill(mut v, p, "count", if r.count > 999 { "999+" } else { "${r.count}" }, true) }
+        }
+        trailing(mut v)
+    }
+}
+
+priv fn footer(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 10.0, top: 4.0, bottom: 4.0 } })
+    v.row("mappings-row", ui.Box { w: .Fill, h: .Hug, align: .Center, style: st }) { mut v =>
+        word(mut v, "label", "Mappings", strong_font(), p.text)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        switch(mut v, p, "switch", "Mappings", Toggle { on: s.mappings_enabled }, .ToggleMappings)
+    }
+    press(mut v, "settings-open", "Settings", Look { w: .Fill, h: 34.0, pad: 10.0, center: false, hover: p.hover }, .OpenSettings) { mut v =>
+        draw_icon(mut v, "icon", .Settings, 14.0, p.muted)
+        word(mut v, "label", "Settings", body_font(), p.muted)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- header
+
+priv fn header(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let title = "Input Device Interceptor"
+    let subtitle = "See what an input device sends, and change what it does."
+    let connected = true
+    let transport: Option<str> = .None
+    let vid_pid: Option<str> = .None
+    match s.selection {
+        .Nothing => {}
+        .Bluetooth { container } => if s.bluetooth_at(container) is .Some(i) {
+            title = s.bluetooth[i].name.clone()
+            subtitle = s.bluetooth[i].input_summary.clone()
+            if subtitle.starts_with("· ") { subtitle = subtitle["· ".len()..].clone() }
+            connected = s.bluetooth[i].is_connected
+            transport = .Some(s.bluetooth[i].transport.clone())
+            for k in s.collections(container) { if vid_pid.is_none() { vid_pid = s.devices[k].info.vid_pid.clone() } }
+        }
+        .Device { id } => if s.device(id) is .Some(i) {
+            title = s.device_name(s.devices[i].info)
+            subtitle = s.devices[i].info.kind.clone()
+            if s.devices[i].info.is_bluetooth { transport = .Some("Bluetooth") }
+            vid_pid = s.devices[i].info.vid_pid.clone()
+        }
+    }
+    let selected = !(s.selection is .Nothing)
+    v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.col("names", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            let room = width - if selected { 340.0 } else { 0.0 }
+            line(mut v, "title", title, heading_font(), p.text, room)
+            v.describe_heading()
+            line(mut v, "subtitle", subtitle, body_font(), p.muted, room)
+        }
+        if selected {
+            if connected {
+                chip(mut v, p, "state", "Connected", p.mapped)
+            } else {
+                chip(mut v, p, "state", "Not connected", p.muted)
+            }
+            if transport is .Some(t) { pill(mut v, p, "transport", t, false) }
+            if vid_pid is .Some(t) { pill(mut v, p, "vid-pid", t, true) }
+            let hidden = if s.selected_key() is .Some(k) { s.is_hidden(k) } else { false }
+            let label = if hidden { "Unhide device" } else { "Hide device" }
+            icon_button(mut v, p, "hide", label, if hidden { .Eye } else { .EyeOff }, .ToggleHiddenSelection)
+        }
+    }
+}
+
+/// What keeps the app from working, until it is solved.
+priv fn problems(s: State, mut v: ui.View<Msg>, p: Palette) {
+    for i in 0..s.problems.len() {
+        notice(mut v, p, "problem$i", p.runs, "", s.problems[i].text)
+    }
+}
+
+/// A colored box with a title and a text.
+pub fn notice(mut v: ui.View<Msg>, p: Palette, key: str, color: ui.Color, title: str, text: str) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.wash(color, 0.10)), border: .Some(p.wash(color, 0.4)), border_w: 1.0, radius: RADIUS_CARD
+        pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st }) { mut v =>
+        if !title.is_empty() { say(mut v, "title", title, strong_font(), color) }
+        say(mut v, "text", text, body_font(), p.text)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- signal card
+
+priv fn signal_card(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let st = card_style(mut v, p, 20.0, 18.0)
+    v.row("signal", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: if s.last.is_some() { .Start } else { .Center }, style: st }) { mut v =>
+        match s.last {
+            .Some(sig) => {
+                tile(mut v, p, tile_glyph(sig.event.name), p.accent)
+                v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => signal_facts(s, mut v, p, sig, width - 150.0) }
+            }
+            .None => {
+                let (title, hint) = if s.selection is .Nothing {
+                    ("Choose a device", "Pick a Bluetooth device or an input on the left to see what it sends.")
+                } else {
+                    ("Waiting for input…", "Press a button, scroll or swipe on the device. The last input shows up here.")
+                }
+                tile(mut v, p, if s.selection is .Nothing { "?" } else { "…" }, p.faint)
+                v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    say(mut v, "title", title, title_font(), p.text)
+                    say(mut v, "hint", hint, body_font(), p.muted)
+                }
+            }
+        }
+    }
+}
+
+/// What the system is called next to what it does.
+pub fn system_label() -> str { if idi.core.Host.current() == .Windows { "Windows" } else { "System" } }
+
+priv fn tile(mut v: ui.View<Msg>, p: Palette, glyph: str, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(p.raised), border: .Some(p.line), border_w: 1.0, radius: RADIUS_TILE })
+    v.row("tile", ui.Box { w: .Fixed { pt: 88.0 }, h: .Fixed { pt: 88.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        word(mut v, "glyph", glyph, display_font(), color)
+    }
+}
+
+priv fn signal_facts(s: State, mut v: ui.View<Msg>, p: Palette, sig: Signal, width: f32) {
+    let system = idi.core.Host.current()
+    let o = outcome(sig.event)
+    v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        word(mut v, "name", fit(mut v, sig.event.name, title_font(), width * 0.45), title_font(), p.text)
+        word(mut v, "device", fit(mut v, sig.device_line, caption_font(), width * 0.35), caption_font(), p.faint)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        word(mut v, "time", sig.event.time_text(), small_mono_font(), p.faint)
+    }
+    fact(mut v, p, "input", "It is") { mut v =>
+        word(mut v, "action", sig.event.action, strong_font(), p.text)
+        word(mut v, "code", sig.event.code, mono_font(), p.muted)
+    }
+    fact(mut v, p, "system", system_label()) { mut v => say(mut v, "text", o.system, body_font(), p.text) }
+    let mapped = o.results.contains(.Mapped)
+    fact(mut v, p, "mapping", "Mapping") { mut v =>
+        say(mut v, "text", o.mapping, body_font(), if mapped { p.text } else { p.muted })
+    }
+    v.row("results", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        if o.results.is_empty() { chip(mut v, p, "ignored", if system == .Windows { "Windows ignores it" } else { "Ignored" }, p.muted) }
+        for r in o.results {
+            match r {
+                .Mapped => chip(mut v, p, "mapped", "Mapped", p.mapped)
+                .Blocked => chip(mut v, p, "blocked", "Blocked", p.blocked)
+                .DefaultRuns => chip(mut v, p, "runs", "Default still runs", p.runs)
+            }
+        }
+        if !sig.event.details.is_empty() { word(mut v, "details", sig.event.details, caption_font(), p.muted) }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        let known = false
+        if s.last_trigger is .Some(t) {
+            for i in s.selected_rules() { if s.rules[i].trigger_id == t { known = true } }
+        }
+        button(
+            mut v, p, "remap", if known { "Edit mapping" } else { "Remap this" }, .Contrast, .None
+            s.last_trigger.is_some(), .Remap,
+        )
+    }
+}
+
+priv fn fact(mut v: ui.View<Msg>, p: Palette, key: str, label: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        let st = v.style(ui.Style { font: caption_font(), color: .Some(p.muted) })
+        v.text_box("label", label, .Fixed { pt: 68.0 }, .Hug, st)
+        body(mut v)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- tabs and toasts
+
+priv fn section_name(x: Section) -> str {
+    match x { .Stream => "Stream", .Mappings => "Mappings", .Touch => "Touch", .Sound => "Sound" }
+}
+
+priv fn tabs(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let all = s.sections()
+    let labels: Vec<str> = [section_name(x) for x in all]
+    let rules = s.selected_rules().len()
+    let counts: Vec<u64> = [if x == .Mappings { rules } else { 0 } for x in all]
+    let chosen = all.find_index({ x => x == s.section }) ?? 0
+    segments(mut v, p, "tabs", labels, counts, chosen, 120.0, |i| .OpenSection { section: all[i] })
+}
+
+priv fn toasts(s: State, mut v: ui.View<Msg>, p: Palette) {
+    if s.toasts.is_empty() { return }
+    let over = v.style(ui.Style {
+        overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, right: 20.0, top: 0.0, bottom: 20.0 }
+    })
+    v.col("toasts", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, style: over }) { mut v =>
+        for t in s.toasts {
+            let edge = match t.kind { .Info => p.line, .Warning => p.wash(p.runs, 0.6), .Error => p.wash(p.blocked, 0.6) }
+            let st = v.style(ui.Style {
+                bg: .Some(p.raised), border: .Some(edge), border_w: 1.0, radius: 10.0
+                shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.3
+                pad: ui.Insets { left: 14.0, right: 8.0, top: 8.0, bottom: 8.0 }
+            })
+            v.row("toast${t.id}", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 8.0, align: .Center, style: st }) { mut v =>
+                v.describe_live_polite()
+                say(mut v, "text", t.text, body_font(), p.text)
+                if t.undo { button(mut v, p, "undo", "Undo", .Neutral, .None, true, .UndoDelete) }
+                icon_button(mut v, p, "close", "Dismiss", .Close, .DismissToast { id: t.id })
+            }
+        }
+    }
+}

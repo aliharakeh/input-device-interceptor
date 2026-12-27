@@ -3,7 +3,7 @@ Package {
     name: "idi.app"
     version: "0.1.0"
     entry: "idi.app.main"
-    caps: [.Env, .Fs, .Random]
+    caps: [.Env, .Fs, .Random, .Clock, .Process, .Stdio, .Scheduler]
     windows: Windows {
         icon: "assets/App.ico"
         product: "Input Device Interceptor"
@@ -14,6 +14,12 @@ Package {
     }
     deps: [
         Dep { name: "idi.core", source: .Path { path: "../core" }, caps: [.Env, .Fs, .Random] }
+        Dep {
+            name: "idi.platform"
+            source: .Path { path: "../platform" }
+            caps: [.Env, .Fs, .Random, .Clock, .Process]
+            allow_ffi: true
+        }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]

@@ -1,0 +1,673 @@
+/// The window's model: devices, the event stream, rules, touch, volume, settings and toasts. No drawing, no threads:
+/// updates and messages come in, `effects` says what has to happen outside.
+namespace idi.app
+
+pub struct DeviceRow { pub id: idi.core.DeviceId, pub info: idi.core.DeviceInfo, pub count: u64 = 0, pub pulse_until: u64 = 0 }
+
+pub struct StreamRow { pub seq: u64, pub event: idi.core.InputEvent, pub device: idi.core.DeviceInfo }
+
+/// The last input of the selected device, for the signal card.
+pub struct Signal { pub event: idi.core.InputEvent, pub device_line: str }
+
+@derive(Copy, Eq, Show)
+pub enum ToastKind { Info, Warning, Error }
+
+@derive(Eq, Show)
+pub struct Toast { pub id: u64, pub text: str, pub kind: ToastKind, pub due: u64, pub undo: bool = false }
+
+pub struct Deleted { pub rule: idi.core.MappingRule, pub index: u64 }
+
+@derive(Eq, Show)
+pub struct Problem { pub source: idi.platform.ProblemSource, pub text: str }
+
+pub const PULSE_MS: u64 = 700
+pub const TOAST_MS: u64 = 5000
+pub const UNDO_MS: u64 = 8000
+pub const MAX_TOASTS: u64 = 4
+/// Old rows are dropped this many at a time.
+const SLACK: u64 = 500
+/// A dragged slider is saved once it has been still this long.
+pub const SAVE_DELAY_MS: u64 = 400
+
+pub struct State {
+    pub clock: u64 = 0
+    pub visible: bool = true
+    pub quitting: bool = false
+    pub effects: Vec<Effect> = []
+
+    pub settings: idi.core.AppSettings = idi.core.AppSettings {}
+    pub settings_open: bool = false
+    pub autostart: bool = false
+    pub data_folder: str = ""
+
+    pub devices: Vec<DeviceRow> = []
+    pub bluetooth: Vec<idi.core.BluetoothDevice> = []
+    pub selection: Selection = .Nothing
+    pub section: Section = .Stream
+    pub expanded: Set<idi.core.Guid> = Set.new()
+    pub show_hidden: bool = false
+
+    /// Newest last.
+    pub events: Vec<StreamRow> = []
+    pub next_seq: u64 = 1
+    pub detail: Option<u64> = .None
+    pub applied_only: bool = false
+    pub show_releases: bool = false
+    pub record_movement: bool = false
+    pub paused: bool = false
+    pub search: str = ""
+    pub last: Option<Signal> = .None
+    pub last_trigger: Option<str> = .None
+
+    pub rules: Vec<idi.core.MappingRule> = []
+    pub mappings_enabled: bool = true
+    pub popup: Popup = .Closed
+    pub focus_rule: Option<idi.core.Guid> = .None
+    pub deleted: Option<Deleted> = .None
+    priv rules_due: Option<u64> = .None
+
+    pub touch: idi.platform.TouchSnapshot = idi.platform.TouchSnapshot {}
+
+    pub volumes: idi.core.VolumeDefaults = idi.core.VolumeDefaults {}
+    pub audio: Vec<idi.platform.AudioEndpoint> = []
+    priv volumes_due: Option<u64> = .None
+
+    pub problems: Vec<Problem> = []
+    pub toasts: Vec<Toast> = []
+    priv toast_seq: u64 = 0
+}
+
+pub fn State.new() -> State { State {} }
+
+pub fn State.take_effects(mut s: State) -> Vec<Effect> { std.mem.take(mut s.effects) }
+
+/// Whether a tick has something to do: an animation, a toast or a delayed save.
+pub fn State.is_waiting(s: State) -> bool {
+    if !s.toasts.is_empty() || s.rules_due.is_some() || s.volumes_due.is_some() { return true }
+    s.devices.find_index({ d => d.pulse_until > 0 }).is_some()
+}
+
+// ---------------------------------------------------------------------------------------------- toasts
+
+pub fn State.toast(mut s: State, text: str, kind: ToastKind) { s.add_toast(text, kind, false, TOAST_MS) }
+
+priv fn State.add_toast(mut s: State, text: str, kind: ToastKind, undo: bool, ms: u64) {
+    // The same message again only stays longer.
+    for i in 0..s.toasts.len() {
+        if s.toasts[i].text == text && !undo && !s.toasts[i].undo { s.toasts[i].due = s.clock + ms; return }
+    }
+    s.toast_seq += 1
+    if s.toasts.len() >= MAX_TOASTS {
+        let oldest = s.toasts[0].id
+        s.toasts.retain { t => t.id != oldest }
+    }
+    s.toasts.push(Toast { id: s.toast_seq, text: text.clone(), kind, due: s.clock + ms, undo })
+}
+
+/// Moves the clock on: drops old toasts, ends pulses and saves what has settled.
+pub fn State.tick(mut s: State, clock: u64) {
+    s.clock = clock
+    s.toasts.retain { t => t.due > clock }
+    if s.toasts.find_index({ t => t.undo }).is_none() { s.deleted = .None }
+    for i in 0..s.devices.len() { if s.devices[i].pulse_until <= clock { s.devices[i].pulse_until = 0 } }
+    if s.rules_due is .Some(t) { if t <= clock { s.save_rules() } }
+    if s.volumes_due is .Some(t) { if t <= clock { s.save_volumes() } }
+}
+
+priv fn State.save_rules(mut s: State) {
+    s.rules_due = .None
+    s.effects.push(.SaveRules)
+}
+
+priv fn State.save_volumes(mut s: State) {
+    s.volumes_due = .None
+    s.effects.push(.SaveVolumes)
+}
+
+// ---------------------------------------------------------------------------------------------- devices
+
+pub fn State.device(s: State, id: idi.core.DeviceId) -> Option<u64> { s.devices.find_index { d => d.id == id } }
+
+pub fn State.bluetooth_at(s: State, container: idi.core.Guid) -> Option<u64> {
+    s.bluetooth.find_index { b => b.container_id == container }
+}
+
+/// The Bluetooth device a collection belongs to.
+pub fn State.owner(s: State, info: idi.core.DeviceInfo) -> Option<u64> {
+    let c = info.container_id?
+    s.bluetooth_at(c)
+}
+
+/// Indexes of the collections of a Bluetooth device.
+pub fn State.collections(s: State, container: idi.core.Guid) -> Vec<u64> {
+    [i for i in 0..s.devices.len() if s.devices[i].info.container_id == .Some(container)]
+}
+
+/// Indexes of the inputs that belong to no listed Bluetooth device.
+pub fn State.other_inputs(s: State) -> Vec<u64> {
+    [i for i in 0..s.devices.len() if s.owner(s.devices[i].info).is_none()]
+}
+
+pub fn State.device_name(s: State, info: idi.core.DeviceInfo) -> str {
+    if info.name_is_fallback && s.owner(info) is .Some(i) { return s.bluetooth[i].name.clone() }
+    info.name.clone()
+}
+
+pub fn State.is_hidden(s: State, key: str) -> bool { s.settings.hidden_devices.contains(key) }
+
+priv fn State.summarize(mut s: State) {
+    for i in 0..s.bluetooth.len() {
+        let c = s.bluetooth[i].container_id
+        let kinds: Vec<str> = [d.info.kind.clone() for d in s.devices if d.info.container_id == .Some(c)]
+        s.bluetooth[i].input_summary = idi.core.input_summary_text(kinds, s.bluetooth[i].is_connected)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- updates
+
+pub fn State.apply(mut s: State, move u: idi.platform.Update) {
+    match move u {
+        .Device { id, info } => {
+            match s.device(id) {
+                .Some(i) => s.devices[i].info = info
+                .None => s.devices.push(DeviceRow { id, info })
+            }
+            s.devices.sort_by(|a, b| {
+                if idi.platform.display_before(a.info, b.info) {
+                    .Less
+                } else if idi.platform.display_before(b.info, a.info) {
+                    .Greater
+                } else {
+                    .Equal
+                }
+            })
+            s.summarize()
+        }
+        .DeviceGone { id } => {
+            s.devices.retain { d => d.id != id }
+            if s.selection is .Device { id: open } && open == id { s.select(.Nothing) }
+            s.summarize()
+            s.leave_missing_section()
+        }
+        .Input { event } => s.on_input(event)
+        .Bluetooth { devices } => s.on_bluetooth(devices)
+        .Audio { endpoints } => {
+            s.audio = endpoints
+            s.leave_missing_section()
+        }
+        .Touch { snapshot } => {
+            s.touch = snapshot
+            s.leave_missing_section()
+        }
+        .Problem { source, text } => {
+            s.problems.retain { p => p.source != source }
+            if text is .Some(t) { s.problems.push(Problem { source, text: t.clone() }) }
+        }
+        .ShowWindow => s.visible = true
+        .QuitRequested => s.quit()
+        .MappingsToggled => s.toggle_mappings()
+        .Stopped { restored } => {
+            if restored { s.effects.push(.Exit); return }
+            s.quitting = false
+            s.visible = true
+            s.toast("Touch could not be restored. The app is still running. Approve the administrator prompt when you try Quit again.", .Error)
+        }
+    }
+}
+
+priv fn State.on_bluetooth(mut s: State, devices: Vec<idi.core.BluetoothDevice>) {
+    let before = std.mem.take(mut s.bluetooth)
+    for d in devices {
+        let next = d.clone()
+        let was = before.find_index { b => b.container_id == d.container_id }
+        if was is .Some(i) { next.event_count = before[i].event_count }
+        let was_connected = was is .Some(i) && before[i].is_connected
+        if d.is_connected && !was_connected {
+            if s.volumes.level_to_apply(d.container_id) is .Some(level) {
+                s.effects.push(.System { command: .ApplyVolume { container: d.container_id, level, wait: true } })
+            }
+        }
+        s.bluetooth.push(next)
+    }
+    let connected: Vec<idi.core.Guid> = [b.container_id for b in s.bluetooth if b.is_connected]
+    s.effects.push(.Input { command: .Connected { containers: connected } })
+    s.summarize()
+    if s.selection is .Bluetooth { container } { if s.bluetooth_at(container).is_none() { s.select(.Nothing) } }
+    s.leave_missing_section()
+}
+
+pub fn State.in_selection(s: State, id: idi.core.DeviceId, info: idi.core.DeviceInfo) -> bool {
+    match s.selection {
+        .Nothing => false
+        .Bluetooth { container } => info.container_id == .Some(container)
+        .Device { id: selected } => selected == id
+    }
+}
+
+/// An input arrived. Only the selected device is followed; mappings run on the input thread either way.
+priv fn State.on_input(mut s: State, move e: idi.core.InputEvent) {
+    let .Some(i) = s.device(e.device) else { return }
+    if !s.in_selection(e.device, s.devices[i].info) { return }
+    if e.trigger_id is .Some(t) { s.last_trigger = .Some(t.clone()) }
+    if e.is_movement {
+        if !s.record_movement { return }
+        if !s.paused && s.events.len() > 0 {
+            let newest = s.events.len() - 1
+            if s.events[newest].event.can_merge(e) {
+                s.events[newest].event = s.events[newest].event.merge_with(e)
+                return
+            }
+        }
+    } else {
+        s.devices[i].count += 1
+        s.devices[i].pulse_until = s.clock + PULSE_MS
+        if s.owner(s.devices[i].info) is .Some(b) { s.bluetooth[b].event_count += 1 }
+    }
+    let info = s.devices[i].info.clone()
+    if !e.is_movement && !e.is_minor && (!s.applied_only || e.is_applied) {
+        let owner: Option<str> = match s.owner(info) { .Some(b) => .Some(s.bluetooth[b].name.clone()), .None => .None }
+        s.last = .Some(Signal { event: e.clone(), device_line: info.device_line(owner) })
+    }
+    if s.paused { return }
+    if s.events.len() >= idi.core.MAX_EVENTS + SLACK {
+        let first = s.next_seq - idi.core.MAX_EVENTS
+        s.events.retain { r => r.seq > first }
+    }
+    s.events.push(StreamRow { seq: s.next_seq, event: e, device: info })
+    s.next_seq += 1
+}
+
+// ---------------------------------------------------------------------------------------------- stream
+
+/// Whether a row passes the filters and the search.
+priv fn State.passes(s: State, r: StreamRow, query: str) -> bool {
+    if r.event.is_minor && !s.show_releases { return false }
+    if s.applied_only && !r.event.is_applied { return false }
+    if !s.in_selection(r.event.device, r.device) { return false }
+    if query.is_empty() { return true }
+    let e = r.event.clone()
+    for field in [e.name, e.action, e.code, e.behavior, e.details] {
+        if std.text.lower(field).contains(query) { return true }
+    }
+    false
+}
+
+/// Indexes into `events` of the rows to show, newest first, at most `limit`.
+pub fn State.visible_rows(s: State, limit: u64) -> Vec<u64> {
+    let query = std.text.lower(s.search.trim())
+    let out: Vec<u64> = []
+    let i = s.events.len()
+    while i > 0 && out.len() < limit {
+        i -= 1
+        if s.passes(s.events[i], query) { out.push(i) }
+    }
+    out
+}
+
+/// The visible rows as tab-separated text.
+pub fn State.rows_text(s: State) -> str {
+    let lines = ["Time\tAction\tButton\tCode\tDefault behavior\tDevice\tVID:PID\tDetails"]
+    let out: Vec<str> = [l.clone() for l in lines]
+    for i in s.visible_rows(idi.core.MAX_EVENTS) { out.push(s.events[i].event.tsv_row(s.events[i].device)) }
+    "${std.text.join(out, "\r\n")}\r\n"
+}
+
+priv fn State.clear_rows(mut s: State) {
+    s.events.clear()
+    s.detail = .None
+    s.last = .None
+    for i in 0..s.devices.len() { s.devices[i].count = 0 }
+    for i in 0..s.bluetooth.len() { s.bluetooth[i].event_count = 0 }
+}
+
+pub fn State.detail_row(s: State) -> Option<u64> {
+    let seq = s.detail?
+    for i in 0..s.events.len() { if s.events[i].seq == seq { return .Some(i) } }
+    .None
+}
+
+// ---------------------------------------------------------------------------------------------- selection
+
+pub fn State.select(mut s: State, what: Selection) {
+    if s.selection == what { return }
+    s.selection = what
+    s.last = .None
+    s.last_trigger = .None
+    s.detail = .None
+    s.popup = .Closed
+    s.leave_missing_section()
+}
+
+priv fn State.leave_missing_section(mut s: State) { if !s.has_section(s.section) { s.section = .Stream } }
+
+/// The Bluetooth device that is selected, or that owns the selected input.
+pub fn State.selected_bluetooth(s: State) -> Option<u64> {
+    match s.selection {
+        .Nothing => .None
+        .Bluetooth { container } => s.bluetooth_at(container)
+        .Device { id } => {
+            let i = s.device(id)?
+            s.owner(s.devices[i].info)
+        }
+    }
+}
+
+/// The key rules and hidden devices use for the selection.
+pub fn State.selected_key(s: State) -> Option<str> {
+    match s.selection {
+        .Nothing => .None
+        .Bluetooth { container } => .Some(idi.core.device_key_bt(container))
+        .Device { id } => {
+            let i = s.device(id)?
+            .Some(idi.core.device_key_dev(s.devices[i].info.path))
+        }
+    }
+}
+
+pub fn State.selected_name(s: State) -> str {
+    match s.selection {
+        .Nothing => ""
+        .Bluetooth { container } => match s.bluetooth_at(container) { .Some(i) => s.bluetooth[i].name.clone(), .None => "" }
+        .Device { id } => match s.device(id) { .Some(i) => s.devices[i].info.display(), .None => "" }
+    }
+}
+
+priv fn State.selected_kinds(s: State) -> Vec<str> {
+    [d.info.kind.clone() for d in s.devices if s.in_selection(d.id, d.info)]
+}
+
+pub fn State.has_section(s: State, section: Section) -> bool {
+    match section {
+        .Stream | .Mappings => true
+        .Touch => s.touch_panel().is_some()
+        .Sound => !s.selected_audio().is_empty()
+    }
+}
+
+/// The tabs the selection has.
+pub fn State.sections(s: State) -> Vec<Section> {
+    let all: Vec<Section> = [.Stream, .Mappings, .Touch, .Sound]
+    [x for x in all if s.has_section(x)]
+}
+
+// ---------------------------------------------------------------------------------------------- mappings
+
+/// Indexes of the rules of the selection.
+pub fn State.selected_rules(s: State) -> Vec<u64> {
+    let .Some(key) = s.selected_key() else { return [] }
+    [i for i in 0..s.rules.len() if s.rules[i].device_key == key]
+}
+
+/// The triggers "Add mapping" offers: what this kind of device usually sends, then what it has sent.
+pub fn State.trigger_options(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in idi.core.triggers.suggested(s.selected_kinds()) { if !out.contains(id) { out.push(id.clone()) } }
+    let i = s.events.len()
+    while i > 0 {
+        i -= 1
+        if s.events[i].event.trigger_id is .Some(t) {
+            if s.in_selection(s.events[i].event.device, s.events[i].device) && !out.contains(t) { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+/// Rules changed: run them now, save them soon.
+priv fn State.rules_changed(mut s: State, later: bool) {
+    s.effects.push(.Input { command: .SetRules { rules: s.rules.clone() } })
+    if later { s.rules_due = .Some(s.clock + SAVE_DELAY_MS) } else { s.save_rules() }
+}
+
+priv fn new_id() -> idi.core.Guid needs { std.sys.Random } {
+    if (try idi.core.Guid.random()) is .Ok(g) { g } else { idi.core.Guid { hi: std.perf.now_ns(), lo: 1 } }
+}
+
+priv fn State.add_rule(mut s: State, trigger: str) needs { std.sys.Random } {
+    let .Some(device_key) = s.selected_key() else { return }
+    let id = new_id()
+    s.rules.push(idi.core.MappingRule {
+        id, device_key
+        device_name: s.selected_name()
+        trigger_id: trigger.clone()
+        block_default: idi.core.Host.current().can_block(trigger)
+    })
+    s.focus_rule = .Some(id)
+    s.rules_changed(false)
+}
+
+/// Opens the rule for the last input, making one if there is none.
+priv fn State.remap(mut s: State) needs { std.sys.Random } {
+    let .Some(trigger) = s.last_trigger.clone() else { return }
+    s.section = .Mappings
+    for i in s.selected_rules() {
+        if s.rules[i].trigger_id == trigger { s.focus_rule = .Some(s.rules[i].id); return }
+    }
+    s.add_rule(trigger)
+}
+
+priv fn State.rule(s: State, id: idi.core.Guid) -> Option<u64> { s.rules.find_index { r => r.id == id } }
+
+/// Changes one rule through `f`.
+priv fn State.change_rule(mut s: State, id: idi.core.Guid, later: bool, f: (mut idi.core.MappingRule) -> ()) {
+    let .Some(i) = s.rule(id) else { return }
+    f(mut s.rules[i])
+    s.rules_changed(later)
+}
+
+priv fn State.duplicate_rule(mut s: State, id: idi.core.Guid) needs { std.sys.Random } {
+    let .Some(i) = s.rule(id) else { return }
+    let copy = s.rules[i].clone()
+    copy.id = new_id()
+    s.focus_rule = .Some(copy.id)
+    s.insert_rule(copy, i + 1)
+    s.rules_changed(false)
+}
+
+priv fn State.insert_rule(mut s: State, move rule: idi.core.MappingRule, at: u64) {
+    let out: Vec<idi.core.MappingRule> = []
+    for i in 0..s.rules.len() {
+        if i == at { out.push(rule.clone()) }
+        out.push(s.rules[i].clone())
+    }
+    if at >= s.rules.len() { out.push(rule) }
+    s.rules = out
+}
+
+priv fn State.delete_rule(mut s: State, id: idi.core.Guid) {
+    let .Some(i) = s.rule(id) else { return }
+    let rule = s.rules[i].clone()
+    s.toasts.retain { t => !t.undo }
+    s.add_toast("Deleted the mapping for ${rule.trigger_label()}", .Info, true, UNDO_MS)
+    s.deleted = .Some(Deleted { rule, index: i })
+    s.rules.retain { r => r.id != id }
+    s.rules_changed(false)
+}
+
+priv fn State.undo_delete(mut s: State) {
+    let gone = std.mem.replace(mut s.deleted, .None)
+    s.toasts.retain { t => !t.undo }
+    if gone is .Some(d) {
+        s.insert_rule(d.rule.clone(), d.index)
+        s.rules_changed(false)
+    }
+}
+
+priv fn State.toggle_mappings(mut s: State) {
+    s.mappings_enabled = !s.mappings_enabled
+    s.effects.push(.Input { command: .SetMappingsEnabled { on: s.mappings_enabled } })
+}
+
+const NOTCH_MIN: f64 = 0.1
+const NOTCH_MAX: f64 = 100.0
+
+/// Where on the slider (0 to 1) an amount of notches is; the scale is logarithmic from 0.1 to 100.
+pub fn slider_of(notches: f64) -> f32 {
+    let n = if notches > NOTCH_MAX { NOTCH_MAX } else if notches > NOTCH_MIN { notches } else { NOTCH_MIN }
+    (std.f64.ln(n / NOTCH_MIN) / std.f64.ln(NOTCH_MAX / NOTCH_MIN)).to_f32()
+}
+
+/// The amount at a slider position, rounded to steps that fit its size.
+pub fn notches_of(position: f32) -> f64 {
+    let p = if position > 1.0 { 1.0f32 } else if position > 0.0 { position } else { 0.0f32 }
+    let raw = NOTCH_MIN * std.f64.exp(p.to_f64() * std.f64.ln(NOTCH_MAX / NOTCH_MIN))
+    // Whole steps, so 0.3 stays 0.3.
+    let per_notch = if raw < 2.0 { 10.0 } else if raw < 10.0 { 2.0 } else { 1.0 }
+    let n = std.f64.round(raw * per_notch) / per_notch
+    if n > NOTCH_MAX { NOTCH_MAX } else if n > NOTCH_MIN { n } else { NOTCH_MIN }
+}
+
+// ---------------------------------------------------------------------------------------------- touch and sound
+
+pub fn State.touch_panel(s: State) -> Option<idi.platform.TouchPanel> {
+    let i = s.selected_bluetooth()?
+    let c = s.bluetooth[i].container_id
+    let visible: u64 = 0
+    for d in s.devices {
+        if d.info.container_id == .Some(c) && idi.platform.is_touch_kind(d.info.kind) { visible += 1 }
+    }
+    s.touch.panel(s.bluetooth[i], visible, idi.core.Host.current())
+}
+
+priv fn State.touch_action(mut s: State) {
+    let .Some(p) = s.touch_panel() else { return }
+    let .Some(i) = s.selected_bluetooth() else { return }
+    if !p.action_enabled { return }
+    let b = s.bluetooth[i].clone()
+    s.effects.push(match p.action {
+        .GetHidHide => .OpenUrl { url: idi.platform.HIDHIDE_URL }
+        .Allow => .Input { command: .AllowTouch { device_key: b.device_key() } }
+        .Block => .Input {
+            command: .BlockTouch { device_key: b.device_key(), device_name: b.name.clone(), container: b.container_id }
+        }
+    })
+}
+
+/// Audio outputs of the selected Bluetooth device.
+pub fn State.selected_audio(s: State) -> Vec<u64> {
+    let .Some(i) = s.selected_bluetooth() else { return [] }
+    let c = s.bluetooth[i].container_id
+    [k for k in 0..s.audio.len() if s.audio[k].container == c]
+}
+
+pub fn State.current_volume(s: State, container: idi.core.Guid) -> Option<f32> {
+    for a in s.audio { if a.container == container && a.active && a.volume.is_some() { return a.volume } }
+    .None
+}
+
+/// Changes the saved volume of the selected device through `f`, then sets it if it is on.
+priv fn State.change_volume(mut s: State, later: bool, f: (mut idi.core.DeviceVolume, bool) -> ()) {
+    let .Some(b) = s.selected_bluetooth() else { return }
+    let container = s.bluetooth[b].container_id
+    let existed = s.volumes.find(container).is_some()
+    let i = s.volumes.ensure(container, s.bluetooth[b].name, s.current_volume(container) ?? 0.5)
+    f(mut s.volumes.devices[i], existed)
+    if s.volumes.devices[i].enabled {
+        let level = s.volumes.devices[i].level
+        s.effects.push(.System { command: .ApplyVolume { container, level, wait: false } })
+    }
+    if later { s.volumes_due = .Some(s.clock + SAVE_DELAY_MS) } else { s.save_volumes() }
+}
+
+// ---------------------------------------------------------------------------------------------- messages
+
+/// The dark theme is used unless the user or the system asks for light.
+pub fn State.is_dark(s: State, system_dark: bool) -> bool {
+    match s.settings.theme { .System => system_dark, .Light => false, .Dark => true }
+}
+
+priv fn State.set_hidden(mut s: State, key: str, hidden: bool) {
+    s.settings.hidden_devices.retain { k => k != key }
+    if hidden { s.settings.hidden_devices.push(key.clone()) }
+    s.effects.push(.SaveSettings)
+}
+
+pub fn State.quit(mut s: State) {
+    if s.quitting { return }
+    s.quitting = true
+    if s.rules_due.is_some() { s.save_rules() }
+    if s.volumes_due.is_some() { s.save_volumes() }
+    s.effects.push(.System { command: .Stop })
+    s.effects.push(.Input { command: .Stop })
+}
+
+/// Handles what the user did. `Tick` and `Wake` are `main`'s: they need the clock and the channel.
+pub fn State.on(mut s: State, move msg: Msg) needs { std.sys.Random } {
+    match move msg {
+        .Tick | .Wake => {}
+        .CloseWindow => if s.settings.close_to_tray { s.visible = false } else { s.quit() }
+        .Select { what } => s.select(what)
+        .ToggleExpanded { container } => if !s.expanded.remove(container) { let _ = s.expanded.insert(container) }
+        .Unhide { key } => s.set_hidden(key, false)
+        .ToggleHiddenSelection => if s.selected_key() is .Some(key) { s.set_hidden(key, !s.is_hidden(key)) }
+        .ToggleHiddenList => s.show_hidden = !s.show_hidden
+        .OpenSection { section } => { s.section = section; s.popup = .Closed }
+        .ToggleFilter { which } => match which {
+            .Applied => s.applied_only = !s.applied_only
+            .Releases => s.show_releases = !s.show_releases
+            .Movement => {
+                s.record_movement = !s.record_movement
+                s.effects.push(.Input { command: .ReportMovement { on: s.record_movement } })
+            }
+        }
+        .Search { text } => s.search = text
+        .TogglePause => s.paused = !s.paused
+        .CopyRows => {
+            let n = s.visible_rows(idi.core.MAX_EVENTS).len()
+            s.effects.push(.Copy { text: s.rows_text() })
+            s.toast("Copied $n row${if n == 1 { "" } else { "s" }}", .Info)
+        }
+        .ClearRows => s.clear_rows()
+        .ShowDetail { seq } => s.detail = if s.detail == .Some(seq) { .None } else { .Some(seq) }
+        .CloseDetail => s.detail = .None
+        .Remap => s.remap()
+        .OpenPopup { popup } => s.popup = if s.popup == popup { .Closed } else { popup }
+        .AddRule { index } => {
+            let options = s.trigger_options()
+            s.popup = .Closed
+            if index < options.len() { s.add_rule(options[index]) }
+        }
+        .ToggleRule { id } => s.change_rule(id, false, { mut r => r.enabled = !r.enabled })
+        .DuplicateRule { id } => { s.popup = .Closed; s.duplicate_rule(id) }
+        .DeleteRule { id } => { s.popup = .Closed; s.delete_rule(id) }
+        .SetOperation { id, operation } => {
+            s.popup = .Closed
+            s.change_rule(id, false, { mut r => r.operation = operation })
+        }
+        .SetScroll { id, position } => s.change_rule(id, true, { mut r => r.scroll_amount = notches_of(position) })
+        .ToggleModifier { id, which } => s.change_rule(id, false, |mut r| {
+            match which {
+                .Ctrl => r.modifiers.ctrl = !r.modifiers.ctrl
+                .Alt => r.modifiers.alt = !r.modifiers.alt
+                .Shift => r.modifiers.shift = !r.modifiers.shift
+                .Win => r.modifiers.win = !r.modifiers.win
+            }
+        })
+        .SetKey { id, vk } => { s.popup = .Closed; s.change_rule(id, false, { mut r => r.key_vk = vk }) }
+        .ToggleBlock { id } => s.change_rule(id, false, { mut r => r.block_default = !r.block_default && r.can_block() })
+        .TouchAction => s.touch_action()
+        .ToggleTouchReading => {
+            s.effects.push(.Input { command: .SetReadWhileBlocked { on: !s.touch.read_while_blocked } })
+        }
+        .ToggleVolume => s.change_volume(false, { mut d, existed => if existed { d.enabled = !d.enabled } })
+        .SetVolume { level } => s.change_volume(true, { mut d, _ => d.level = idi.core.clamp_level(level) })
+        .ApplyVolume => s.change_volume(false, { mut _d, _ => {} })
+        .UseCurrentVolume => {
+            let .Some(b) = s.selected_bluetooth() else { return }
+            if s.current_volume(s.bluetooth[b].container_id) is .Some(v) {
+                s.change_volume(false, { mut d, _ => d.level = v })
+                s.toast("Default volume set to ${idi.core.percent_text(v)}", .Info)
+            }
+        }
+        .ToggleMappings => s.toggle_mappings()
+        .OpenSettings => { s.settings_open = true; s.popup = .Closed }
+        .CloseSettings => s.settings_open = false
+        .ToggleAutostart => { s.autostart = !s.autostart; s.effects.push(.SetAutostart { on: s.autostart }) }
+        .ToggleCloseToTray => { s.settings.close_to_tray = !s.settings.close_to_tray; s.effects.push(.SaveSettings) }
+        .ToggleStartMinimized => { s.settings.start_minimized = !s.settings.start_minimized; s.effects.push(.SaveSettings) }
+        .ToggleReduceMotion => { s.settings.reduce_motion = !s.settings.reduce_motion; s.effects.push(.SaveSettings) }
+        .SetTheme { theme } => { s.settings.theme = theme; s.effects.push(.SaveSettings) }
+        .UndoDelete => s.undo_delete()
+        .DismissToast { id } => s.toasts.retain { t => t.id != id }
+        .Quit => { s.settings_open = false; s.quit() }
+    }
+}

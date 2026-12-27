@@ -1,0 +1,67 @@
+/// Colors and sizes of the "Signal" look, dark and light.
+namespace idi.app
+
+pub struct Palette {
+    pub dark: bool
+    pub bg: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub surface: ui.Color
+    pub raised: ui.Color
+    pub hover: ui.Color
+    pub line: ui.Color
+    pub weak_line: ui.Color
+    pub accent: ui.Color
+    pub mapped: ui.Color
+    pub blocked: ui.Color
+    pub runs: ui.Color
+    pub info: ui.Color
+}
+
+pub const RADIUS_CONTROL: f32 = 8.0
+pub const RADIUS_CARD: f32 = 14.0
+pub const RADIUS_TILE: f32 = 20.0
+
+priv fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn mix(under: u32, over: ui.Color, share: f32) -> ui.Color { ui.Color.mix_srgb(solid(under), over, share) }
+
+/// A wash of `color` on a surface. Mixed here because Blood blends translucent colors in linear light, which makes
+/// them brighter than the design.
+pub fn Palette.wash(p: Palette, color: ui.Color, share: f32) -> ui.Color { ui.Color.mix_srgb(p.surface, color, share) }
+
+pub fn Palette.of(dark: bool) -> Palette {
+    if dark {
+        let ink = solid(0xE7ECF3)
+        Palette {
+            dark, text: ink
+            bg: solid(0x0D1015), surface: solid(0x141922), raised: solid(0x1A2130)
+            muted: solid(0x8A94A6), faint: solid(0x667085)
+            hover: mix(0x141922, ink, 0.07), line: mix(0x141922, ink, 0.16), weak_line: mix(0x141922, ink, 0.09)
+            accent: solid(0x3EE6C1), mapped: solid(0x4ADE80), blocked: solid(0xFB7185), runs: solid(0xFBBF24)
+            info: solid(0x7AA2FF)
+        }
+    } else {
+        let ink = solid(0x121722)
+        Palette {
+            dark, text: ink
+            bg: solid(0xF6F7F9), surface: solid(0xFFFFFF), raised: solid(0xEEF1F5)
+            muted: solid(0x5B6576), faint: solid(0x7B8494)
+            hover: mix(0xFFFFFF, ink, 0.05), line: mix(0xFFFFFF, ink, 0.18), weak_line: mix(0xFFFFFF, ink, 0.10)
+            accent: solid(0x0FA987), mapped: solid(0x16A34A), blocked: solid(0xE11D48), runs: solid(0xB45309)
+            info: solid(0x3B63D9)
+        }
+    }
+}
+
+pub fn Palette.kit(p: Palette) -> ui.tokens.Theme { if p.dark { .Dark } else { .Light } }
+
+pub fn caption_font() -> ui.Font { ui.Font.sized(12.0, ui.FACE_REGULAR) }
+pub fn body_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
+pub fn strong_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_MEDIUM) }
+pub fn title_font() -> ui.Font { ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+pub fn heading_font() -> ui.Font { ui.Font.sized(20.0, ui.FACE_SEMIBOLD) }
+pub fn mono_font() -> ui.Font { ui.Font.sized(12.0, ui.FACE_MONO) }
+pub fn small_mono_font() -> ui.Font { ui.Font.sized(11.0, ui.FACE_MONO) }
+pub fn display_font() -> ui.Font { ui.Font.sized(28.0, ui.FACE_MONO) }

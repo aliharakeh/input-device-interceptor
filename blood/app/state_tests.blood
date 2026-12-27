@@ -1,0 +1,297 @@
+namespace idi.app.state_tests
+
+const RING: idi.core.Guid = idi.core.Guid { hi: 0x1111, lo: 0x2222 }
+
+priv fn device(raw: u64, kind: str, container: Option<idi.core.Guid>) -> idi.platform.Update {
+    .Device {
+        id: idi.core.DeviceId { raw }
+        info: idi.core.DeviceInfo {
+            path: "path-$raw", name: "Device $raw", kind: kind.clone(), vid_pid: .Some("1111:2222")
+            is_bluetooth: container.is_some(), container_id: container
+        }
+    }
+}
+
+priv fn event(raw: u64, name: str, ms: i64) -> idi.core.InputEvent {
+    idi.core.InputEvent {
+        time: idi.core.EventTime { unix_ms: ms }, device: idi.core.DeviceId { raw }, action: "Pressed", name: name.clone()
+        code: "0x01", behavior: "Does nothing", trigger_id: .Some("mouse:0001")
+    }
+}
+
+priv fn moved(raw: u64, ms: i64) -> idi.core.InputEvent {
+    let e = event(raw, "Pointer move", ms)
+    e.is_movement = true
+    e.is_relative = true
+    e.trigger_id = .None
+    e.dx = 1
+    e.dy = 1
+    e
+}
+
+/// A mouse, selected.
+priv fn with_mouse() -> idi.app.State {
+    let s = idi.app.State.new()
+    s.apply(device(1, "Mouse", .None))
+    s.select(.Device { id: idi.core.DeviceId { raw: 1 } })
+    let _ = s.take_effects()
+    s
+}
+
+priv fn bluetooth(connected: bool) -> idi.platform.Update {
+    .Bluetooth { devices: [idi.core.BluetoothDevice { container_id: RING, name: "Ring", is_connected: connected, transport: "Bluetooth LE" }] }
+}
+
+/// A Bluetooth device with a mouse and a touch collection, selected.
+priv fn with_ring() -> idi.app.State {
+    let s = idi.app.State.new()
+    s.apply(device(1, "Mouse", .Some(RING)))
+    s.apply(device(2, "Touch Screen", .Some(RING)))
+    s.apply(bluetooth(true))
+    s.select(.Bluetooth { container: RING })
+    let _ = s.take_effects()
+    s
+}
+
+test "only the selected device is followed, and releases are hidden" {
+    let s = with_mouse()
+    s.apply(device(2, "Keyboard", .None))
+    s.apply(.Input { event: event(1, "Left button", 0) })
+    s.apply(.Input { event: event(2, "A", 1) })
+    let release = event(1, "Left button", 2)
+    release.is_minor = true
+    s.apply(.Input { event: release })
+    assert s.events.len() == 2 && s.visible_rows(10).len() == 1
+    s.show_releases = true
+    assert s.visible_rows(10).len() == 2 && s.visible_rows(1).len() == 1
+    // Newest first.
+    assert s.visible_rows(10)[0] == 1
+    s.applied_only = true
+    assert s.visible_rows(10).is_empty()
+}
+
+test "the search looks at names and ignores case" {
+    let s = with_mouse()
+    s.apply(.Input { event: event(1, "Left button", 0) })
+    s.apply(.Input { event: event(1, "Right button", 1) })
+    s.search = " LEFT "
+    assert s.visible_rows(10).len() == 1
+}
+
+test "movement is recorded only when asked and merges" {
+    let s = with_mouse()
+    s.apply(.Input { event: moved(1, 0) })
+    assert s.events.is_empty()
+    s.record_movement = true
+    s.apply(.Input { event: moved(1, 0) })
+    s.apply(.Input { event: moved(1, 300) })
+    s.apply(.Input { event: moved(1, 5000) })
+    assert s.events.len() == 2 && s.events[0].event.dx == 2 && s.devices[0].count == 0
+}
+
+test "a paused stream still updates the signal card" {
+    let s = with_mouse()
+    s.paused = true
+    s.apply(.Input { event: event(1, "Left button", 0) })
+    assert s.events.is_empty() && s.last.is_some() && s.devices[0].count == 1
+}
+
+test "old rows are dropped" {
+    let s = with_mouse()
+    for i in 0..(idi.core.MAX_EVENTS + 600) { s.apply(.Input { event: event(1, "Left button", i.to_i64()) }) }
+    assert s.events.len() >= idi.core.MAX_EVENTS && s.events.len() <= idi.core.MAX_EVENTS + 500
+    assert s.events[s.events.len() - 1].seq == idi.core.MAX_EVENTS + 600
+}
+
+test "copied rows have a header and one line each" {
+    let s = with_mouse()
+    s.apply(.Input { event: event(1, "Left button", 0) })
+    let text = s.rows_text()
+    assert text.starts_with("Time\tAction\tButton\tCode\tDefault behavior\tDevice\tVID:PID\tDetails\r\n")
+    assert text.contains("\tPressed\tLeft button\t0x01\t") && text.ends_with("\r\n")
+}
+
+test "events count on the Bluetooth device and pulse" {
+    let s = with_ring()
+    s.clock = 100
+    s.apply(.Input { event: event(1, "Left button", 0) })
+    assert s.bluetooth[0].event_count == 1 && s.is_waiting()
+    // The count survives a refresh of the list.
+    s.apply(bluetooth(false))
+    assert s.bluetooth[0].event_count == 1
+    s.tick(100 + idi.app.PULSE_MS)
+    assert !s.is_waiting()
+}
+
+test "remap makes one rule and opens the mappings" {
+    provide { std.sys.Random.Live } {
+        let s = with_ring()
+        s.on(.Remap)
+        assert s.rules.is_empty()
+        s.apply(.Input { event: event(1, "Left button", 0) })
+        s.on(.Remap)
+        assert s.rules.len() == 1 && s.section == .Mappings && s.focus_rule == .Some(s.rules[0].id)
+        assert s.rules[0].device_key == idi.core.device_key_bt(RING) && s.rules[0].trigger_id == "mouse:0001"
+        assert s.rules[0].block_default == idi.core.Host.current().can_block("mouse:0001")
+        let effects = s.take_effects()
+        assert effects.len() == 2 && effects[1] is .SaveRules
+        s.on(.Remap)
+        assert s.rules.len() == 1
+    }
+}
+
+test "duplicate, delete and undo keep the order" {
+    provide { std.sys.Random.Live } {
+        let s = with_ring()
+        s.apply(.Input { event: event(1, "Left button", 0) })
+        s.on(.Remap)
+        let first = s.rules[0].id
+        s.on(.DuplicateRule { id: first })
+        assert s.rules.len() == 2 && s.rules[0].id == first && s.rules[1].id != first
+        s.on(.DeleteRule { id: first })
+        assert s.rules.len() == 1 && s.toasts.len() == 1 && s.toasts[0].undo
+        s.on(.UndoDelete)
+        assert s.rules.len() == 2 && s.rules[0].id == first && s.toasts.is_empty()
+    }
+}
+
+test "a dragged slider is saved once it rests" {
+    provide { std.sys.Random.Live } {
+        let s = with_ring()
+        s.apply(.Input { event: event(1, "Left button", 0) })
+        s.on(.Remap)
+        let id = s.rules[0].id
+        let _ = s.take_effects()
+        s.on(.SetScroll { id, position: 1.0 })
+        assert s.rules[0].scroll_amount == 100.0
+        assert s.take_effects().len() == 1
+        s.tick(idi.app.SAVE_DELAY_MS - 1)
+        assert s.take_effects().is_empty()
+        s.tick(idi.app.SAVE_DELAY_MS)
+        assert s.take_effects() == [.SaveRules]
+    }
+}
+
+test "the notch slider is logarithmic and rounds to fitting steps" {
+    assert idi.app.notches_of(0.0) == 0.1 && idi.app.notches_of(1.0) == 100.0
+    for n in [0.1f64, 0.3, 1.0, 1.9, 2.5, 9.5, 10.0, 42.0, 100.0] {
+        let p = idi.app.slider_of(n)
+        assert idi.app.notches_of(p) == n
+    }
+}
+
+test "toasts expire and the same message does not stack" {
+    let s = idi.app.State.new()
+    s.toast("a", .Info)
+    s.toast("a", .Info)
+    assert s.toasts.len() == 1
+    for t in ["b", "c", "d", "e"] { s.toast(t, .Info) }
+    assert s.toasts.len() == idi.app.MAX_TOASTS && s.toasts[0].text == "b"
+    s.tick(idi.app.TOAST_MS)
+    assert s.toasts.is_empty()
+}
+
+test "hiding a device is saved" {
+    provide { std.sys.Random.Live } {
+        let s = with_ring()
+        s.on(.ToggleHiddenSelection)
+        let key = idi.core.device_key_bt(RING)
+        assert s.is_hidden(key) && s.take_effects() == [.SaveSettings]
+        s.on(.Unhide { key: key.clone() })
+        assert !s.is_hidden(key)
+    }
+}
+
+test "the touch tab blocks and allows" {
+    provide { std.sys.Random.Live } {
+        let s = with_ring()
+        assert s.sections() == [.Stream, .Mappings, .Touch]
+        s.apply(.Touch { snapshot: idi.platform.TouchSnapshot { ready: true } })
+        s.on(.TouchAction)
+        let effects = s.take_effects()
+        assert effects.len() == 1 && effects[0] is .Input { command: .BlockTouch { .. } }
+        // The tab goes with the device's touch.
+        s.section = .Touch
+        s.apply(.DeviceGone { id: idi.core.DeviceId { raw: 2 } })
+        assert s.section == .Stream
+    }
+}
+
+test "a saved volume is set when the device connects" {
+    provide { std.sys.Random.Live } {
+        let s = with_ring()
+        s.apply(.Audio { endpoints: [idi.platform.AudioEndpoint { container: RING, name: "Out", active: true, volume: .Some(0.3) }] })
+        assert s.has_section(.Sound)
+        s.on(.ToggleVolume)
+        let i = s.volumes.find(RING) ?? 99
+        assert s.volumes.devices[i].enabled && s.volumes.devices[i].level == 0.3f32
+        s.on(.SetVolume { level: 0.8 })
+        let _ = s.take_effects()
+        s.apply(bluetooth(false))
+        s.apply(bluetooth(true))
+        let applied: u64 = 0
+        for e in s.take_effects() { if e is .System { command: .ApplyVolume { level, wait, .. } } && wait && level == 0.8f32 { applied += 1 } }
+        assert applied == 1
+    }
+}
+
+test "closing hides or quits, and quitting waits for the devices" {
+    provide { std.sys.Random.Live } {
+        let s = with_mouse()
+        s.settings.close_to_tray = true
+        s.on(.CloseWindow)
+        assert !s.visible && !s.quitting
+        s.apply(.ShowWindow)
+        assert s.visible
+        s.settings.close_to_tray = false
+        s.on(.CloseWindow)
+        assert s.quitting
+        let effects = s.take_effects()
+        assert effects.contains(.Input { command: .Stop })
+        // A device that could not be given back keeps the app open.
+        s.apply(.Stopped { restored: false })
+        assert !s.quitting && s.toasts.len() == 1
+        s.apply(.Stopped { restored: true })
+        assert s.take_effects() == [.Exit]
+    }
+}
+
+test "the signal card tells mapped, blocked and default apart" {
+    let e = event(1, "Volume Up", 0)
+    assert idi.app.outcome(e).results.is_empty() && idi.app.outcome(e).mapping == "Not mapped yet"
+    e.behavior = "Mapped to Scroll down 3; Windows default blocked (raises the volume)"
+    let blocked = idi.app.outcome(e)
+    assert blocked.results == [.Mapped, .Blocked] && blocked.mapping == "Scroll down 3"
+    assert blocked.system == "Blocked — its default action doesn't run (raises the volume)"
+    let rule = idi.core.MappingRule { trigger_id: "touch:up", scroll_amount: 2.0 }
+    let fired = event(1, "Swipe up", 0)
+    fired.behavior = "scrolls"
+    fired.apply_fired([rule])
+    assert idi.app.outcome(fired).results == [.Mapped, .DefaultRuns]
+}
+
+test "tile glyphs" {
+    for t in [("Mouse wheel up", "↑"), ("Swipe left", "←"), ("Tap", "•"), ("F5", "F5"), ("Play/Pause", "PP"), ("a", "A")] {
+        assert idi.app.tile_glyph(t.0) == t.1
+    }
+}
+
+test "command line" {
+    let o = idi.app.Options.parse(["--startup", "--mappings"])
+    assert o.background && !o.demo && o.section == .Mappings
+}
+
+test "every demo screen lays out" {
+    for section in [idi.app.Section.Stream, .Mappings, .Touch, .Sound] {
+        let s = idi.app.State.demo()
+        if section == .Sound { s.select(idi.app.demo_headset()) }
+        s.section = section
+        assert s.has_section(section)
+        s.toast("hello", .Error)
+        s.settings_open = true
+        s.popup = .AddRule
+        let v = ui.View.empty<idi.app.Msg>(900.0, 600.0)
+        idi.app.draw(s, mut v, section == .Stream)
+        assert v.node_count() > 100
+    }
+}

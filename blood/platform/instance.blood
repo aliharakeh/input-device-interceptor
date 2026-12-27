@@ -1,0 +1,24 @@
+/// One running copy per user. The first holds a lock file; a later one leaves a note asking for the window and ends.
+namespace idi.platform
+
+priv fn lock_target(s: idi.core.Store) -> str { std.path.join(s.dir, "instance") }
+
+priv fn note_path(s: idi.core.Store) -> str { std.path.join(s.dir, "show-window") }
+
+/// The lock, held for as long as the app runs. `.None` when another copy has it.
+pub fn claim_instance(s: idi.core.Store) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(s.dir)?
+    let lock = std.sys.Fs.try_lock_path(lock_target(s), .Exclusive)?
+    // A note nobody read belongs to an earlier run.
+    if lock.is_some() { let _ = show_requested(s) }
+    lock
+}
+
+pub fn request_show(s: idi.core.Store) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.write_atomic(note_path(s), [])) is .Ok(_)
+}
+
+/// Whether another copy asked for the window since the last call.
+pub fn show_requested(s: idi.core.Store) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.remove(note_path(s))) is .Ok(_)
+}

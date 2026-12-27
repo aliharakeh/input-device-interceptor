@@ -14,6 +14,8 @@ pub enum InputCommand {
     SetReadWhileBlocked { on: bool }
     /// The Bluetooth devices connected now: saved touch choices apply to these.
     Connected { containers: Vec<idi.core.Guid> }
+    /// Whether movement is worth reporting. Off, a mouse in use costs the window nothing.
+    ReportMovement { on: bool }
     /// Give every device back and end the thread. `Stopped` answers it.
     Stop
 }
@@ -39,6 +41,11 @@ pub enum Update {
     Touch { snapshot: TouchSnapshot }
     /// Something the user has to know, or `.None` when that problem is gone.
     Problem { source: ProblemSource, text: Option<str> }
+    /// Bring the window up: the app was started a second time, or its tray icon was used.
+    ShowWindow
+    /// Asked for from the tray menu.
+    QuitRequested
+    MappingsToggled
     /// The input thread ended. `restored` is false when touch could not be given back and the app must stay open.
     Stopped { restored: bool }
 }

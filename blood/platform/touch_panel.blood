@@ -32,7 +32,7 @@ pub fn TouchAction.label(a: TouchAction, host: idi.core.Host) -> str {
     match a {
         .GetHidHide => "Get HidHide"
         .Allow => "Allow touch again"
-        .Block => "Block touch from ${host.name()}"
+        .Block => host.text("Block touch from Windows")
     }
 }
 

@@ -1,0 +1,365 @@
+/// The controls the views are built from. A control is one invisible button with its look drawn over it, so that it can
+/// be reached with Tab and read by a screen reader.
+namespace idi.app
+
+/// Text on as many lines as it needs.
+pub fn say(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color) {
+    let st = v.style(ui.Style { font, color: .Some(color) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// Text as wide as it is.
+pub fn word(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color) {
+    let st = v.style(ui.Style { font, color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// `text`, cut with an ellipsis to fit `width` points on one line.
+pub fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    // Nothing is wider than its size per byte: most texts need no measuring.
+    if text.len().to_f32() * font.size_pt <= width || v.measure_text(text, font) <= width { return text.clone() }
+    // Where a character starts, so that none is cut in half.
+    let starts: Vec<u64> = [i for i in 0..text.len() if (text.byte(i) & 0xC0) != 0x80]
+    let low: u64 = 0
+    let high = starts.len() - 1
+    while low < high {
+        let mid = (low + high + 1) / 2
+        if v.measure_text(cut(text, starts[mid]), font) <= width { low = mid } else { high = mid - 1 }
+    }
+    cut(text, starts[low])
+}
+
+priv fn cut(text: str, end: u64) -> str {
+    let kept = text[..end].trim()
+    "$kept…"
+}
+
+/// One line of text in a box `width` wide.
+pub fn line(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color, width: f32) {
+    let shown = fit(mut v, text, font, width)
+    let st = v.style(ui.Style { font, color: .Some(color) })
+    v.text_box(key, shown, .Fixed { pt: width }, .Hug, st)
+}
+
+pub fn caption(mut v: ui.View<Msg>, p: Palette, key: str, text: str) { say(mut v, key, text, caption_font(), p.muted) }
+
+pub fn card_style(mut v: ui.View<Msg>, p: Palette, pad_x: f32, pad_y: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.surface), border: .Some(p.weak_line), border_w: 1.0, radius: RADIUS_CARD
+        pad: ui.Insets { left: pad_x, right: pad_x, top: pad_y, bottom: pad_y }
+    })
+}
+
+/// How a control looks at rest and under the pointer.
+pub struct Look {
+    pub w: ui.Sizing = .Hug
+    pub h: f32 = 30.0
+    pub pad: f32 = 0.0
+    pub radius: f32 = RADIUS_CONTROL
+    pub bg: ui.Color = ui.Color.clear()
+    pub hover: ui.Color = ui.Color.clear()
+    pub line: ui.Color = ui.Color.clear()
+    pub center: bool = true
+    pub enabled: bool = true
+}
+
+/// A pressable box around `body`; `label` is what a screen reader says.
+pub fn press(
+    mut v: ui.View<Msg>, key: str, label: str, look: Look, move msg: Msg, body: |mut ui.View<Msg>| -> (),
+) {
+    let root = v.style(ui.Style { opacity: if look.enabled { 1.0 } else { 0.45 } })
+    v.stack(key, ui.Box { w: look.w, h: .Fixed { pt: look.h }, style: root }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(look.bg), hover_bg: .Some(look.hover), border: .Some(look.line), border_w: 1.0
+            radius: look.radius, font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
+        })
+        if look.enabled {
+            v.button_box("action", label, .Fill, .Fill, st, move msg)
+        } else {
+            v.col("action", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v => v.describe(ui.DISABLED, label) }
+        }
+        let inner = v.style(ui.Style { pad: ui.Insets { left: look.pad, right: look.pad, top: 0.0, bottom: 0.0 } })
+        v.row("look", ui.Box {
+            w: look.w, h: .Fill, gap: 6.0, align: .Center, style: inner
+            justify: if look.center { .Center } else { .Start }
+        }) { mut v =>
+            v.decorative()
+            body(mut v)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ButtonKind { Contrast, Neutral, Ghost }
+
+pub fn button(
+    mut v: ui.View<Msg>, p: Palette, key: str, label: str, kind: ButtonKind, icon: Option<Icon>, enabled: bool,
+    move msg: Msg,
+) {
+    let (bg, hover, edge, ink) = match kind {
+        .Contrast => (p.text, p.wash(p.text, 0.85), ui.Color.clear(), p.bg)
+        .Neutral => (p.raised, p.line, p.line, p.text)
+        .Ghost => (ui.Color.clear(), p.hover, ui.Color.clear(), p.text)
+    }
+    press(mut v, key, label, Look { h: 28.0, pad: 12.0, bg, hover, line: edge, enabled }, move msg) { mut v =>
+        if icon is .Some(i) { draw_icon(mut v, "icon", i, 12.0, if kind == .Ghost { p.muted } else { ink }) }
+        word(mut v, "label", label, strong_font(), ink)
+    }
+}
+
+pub fn icon_button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, icon: Icon, move msg: Msg) {
+    press(mut v, key, label, Look { w: .Fixed { pt: 28.0 }, h: 28.0, hover: p.hover }, move msg) { mut v =>
+        draw_icon(mut v, "icon", icon, 14.0, p.muted)
+    }
+}
+
+/// A switch, and whether it can be used now.
+@derive(Copy)
+pub struct Toggle { pub on: bool, pub enabled: bool = true }
+
+pub fn switch(mut v: ui.View<Msg>, p: Palette, key: str, label: str, toggle: Toggle, move msg: Msg) {
+    let on = toggle.on
+    let enabled = toggle.enabled
+    let clear = ui.Color.clear()
+    let root = v.style(ui.Style { opacity: if enabled { 1.0 } else { 0.45 } })
+    v.stack(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 18.0 }, style: root }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let st = v.style(ui.Style { bg: .Some(clear), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+        if enabled {
+            v.button_box("action", label, .Fill, .Fill, st, move msg)
+            v.describe_switch(on)
+        } else {
+            v.col("action", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v => v.describe(ui.DISABLED, label) }
+        }
+        let track = v.style(ui.Style {
+            corners: .Capsule, bg: .Some(if on { p.accent } else { p.wash(p.text, 0.22) }), focus_for: owner
+        })
+        v.col("track", ui.Box { w: .Fill, h: .Fill, style: track }) { mut v => v.decorative() }
+        let rail = v.style(ui.Style {
+            pad: ui.Insets { left: if on { 14.0 } else { 2.0 }, right: if on { 2.0 } else { 14.0 }, top: 2.0, bottom: 2.0 }
+        })
+        v.col("rail", ui.Box { w: .Fill, h: .Fill, style: rail }) { mut v =>
+            v.decorative()
+            let thumb = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)), animate: true })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 14.0 }, style: thumb })
+        }
+    }
+}
+
+/// A status chip: the color as ink on a wash of itself.
+pub fn chip(mut v: ui.View<Msg>, p: Palette, key: str, label: str, color: ui.Color) {
+    let bg = p.wash(color, if p.dark { 0.16 } else { 0.10 })
+    tag(mut v, key, label, ui.Font.sized(12.0, ui.FACE_MEDIUM), color, bg, p.wash(color, 0.45))
+}
+
+/// A neutral fact about a device.
+pub fn pill(mut v: ui.View<Msg>, p: Palette, key: str, label: str, mono: bool) {
+    tag(mut v, key, label, if mono { small_mono_font() } else { caption_font() }, p.muted, p.hover, p.hover)
+}
+
+priv fn tag(mut v: ui.View<Msg>, key: str, label: str, font: ui.Font, ink: ui.Color, bg: ui.Color, edge: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg), border: .Some(edge), border_w: 1.0, radius: 5.0
+        pad: ui.Insets { left: 6.0, right: 6.0, top: 1.0, bottom: 1.0 }
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, style: st }) { mut v =>
+        word(mut v, "text", label, font, ink)
+    }
+}
+
+pub fn toggle_chip(mut v: ui.View<Msg>, p: Palette, key: str, label: str, on: bool, move msg: Msg) {
+    let look = Look {
+        h: 28.0, pad: 12.0, radius: 14.0
+        bg: if on { p.wash(p.accent, if p.dark { 0.16 } else { 0.12 }) } else { ui.Color.clear() }
+        hover: if on { p.wash(p.accent, 0.24) } else { p.hover }
+        line: if on { p.wash(p.accent, 0.55) } else { p.line }
+    }
+    press(mut v, key, "$label, ${if on { "on" } else { "off" }}", look, move msg) { mut v =>
+        word(mut v, "label", label, strong_font(), if on { p.accent } else { p.muted })
+    }
+}
+
+/// A list of choices and what is chosen from it.
+pub struct Choices {
+    /// What the list is for, for a screen reader.
+    pub label: str
+    /// What the button says.
+    pub value: str
+    pub options: Vec<str>
+    pub chosen: Option<u64> = .None
+    pub open: bool
+    pub width: f32
+    /// Drawn like a field, not like a word of a sentence.
+    pub framed: bool = true
+}
+
+/// A button with its list of choices under it.
+pub fn select(mut v: ui.View<Msg>, p: Palette, key: str, c: Choices, move toggle: Msg, pick: |u64| -> Msg) {
+    v.col(key, ui.Box { w: .Fixed { pt: c.width }, h: .Fixed { pt: 30.0 }, gap: 4.0 }) { mut v =>
+        let look = Look {
+            w: .Fill, pad: 10.0, center: false, hover: p.hover
+            bg: if c.framed { p.bg } else { ui.Color.clear() }, line: if c.framed { p.line } else { ui.Color.clear() }
+        }
+        press(mut v, "trigger", "${c.label}: ${c.value}", look, move toggle) { mut v =>
+            line(mut v, "value", c.value, strong_font(), p.text, c.width - 40.0)
+            v.space()
+            draw_icon(mut v, "chevron", .Down, 10.0, p.muted)
+        }
+        if c.open { menu(mut v, p, "menu", c.options, c.chosen, c.width, pick) }
+    }
+}
+
+/// A floating list. Long ones scroll.
+pub fn menu(
+    mut v: ui.View<Msg>, p: Palette, key: str, options: Vec<str>, chosen: Option<u64>, width: f32, pick: |u64| -> Msg,
+) {
+    let height = std.num.min<f32>(options.len().to_f32() * 28.0 + 10.0, 262.0)
+    let st = v.style(ui.Style {
+        bg: .Some(p.raised), border: .Some(p.line), border_w: 1.0, radius: RADIUS_CONTROL, pad: ui.Insets.all(4.0)
+        shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.3, overlay: true, clip_children: true
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .OpenPopup { popup: .Closed })
+        v.scroll("items", ui.Box.fill()) { mut v =>
+            for i in 0..options.len() {
+                let on = chosen == .Some(i)
+                let look = Look {
+                    w: .Fill, h: 28.0, pad: 8.0, radius: 5.0, center: false, hover: p.hover
+                    bg: if on { p.wash(p.accent, 0.16) } else { ui.Color.clear() }
+                }
+                press(mut v, "item$i", options[i], look, pick(i)) { mut v =>
+                    line(mut v, "label", options[i], body_font(), if on { p.accent } else { p.text }, width - 28.0)
+                }
+            }
+        }
+    }
+}
+
+const THUMB: f32 = 16.0
+const SLIDER_STEP: f32 = 0.02
+
+/// A slider from 0 to 1, by mouse and by arrow keys.
+pub fn slider(
+    mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: f32, width: f32, send: |f32| -> Msg,
+) {
+    let at = ui.clamp01(value)
+    let x = (width - THUMB) * at
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 20.0 } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+        v.button_box("action", label, .Fill, .Fill, st, send(at))
+        v.describe_range(at * 100.0, 0.0, 100.0, true, true)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - THUMB
+            let next = if span > 0.0 { ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / span) } else { 0.0 }
+            if next == at { .None } else { .Some(send(next)) }
+        })
+        let less = ui.clamp01(at - SLIDER_STEP)
+        let more = ui.clamp01(at + SLIDER_STEP)
+        v.on_key(.Left, ui.Mods {}, send(less))
+        v.on_key(.Down, ui.Mods {}, send(less))
+        v.on_key(.Right, ui.Mods {}, send(more))
+        v.on_key(.Up, ui.Mods {}, send(more))
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(p.wash(p.text, 0.12)), clip_children: true })
+            v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: track }) { mut v =>
+                let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(p.accent) })
+                v.rect("fill", ui.Box { w: .Fixed { pt: x + THUMB * 0.5 }, h: .Fill, style: fill })
+            }
+        }
+        let shift = v.style(ui.Style { pad: ui.Insets { left: x, top: 2.0, right: 0.0, bottom: 2.0 } })
+        v.row("thumbs", ui.Box { w: .Fill, h: .Fill, style: shift }) { mut v =>
+            v.decorative()
+            let thumb = v.style(ui.Style {
+                corners: .Circle, bg: .Some(if p.dark { p.text } else { p.surface }), border: .Some(p.line), border_w: 1.0
+                focus_for: owner
+            })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: THUMB }, h: .Fixed { pt: THUMB }, style: thumb })
+        }
+    }
+}
+
+/// Exclusive choices side by side; `counts` adds a small number after a label.
+pub fn segments(
+    mut v: ui.View<Msg>, p: Palette, key: str, labels: Vec<str>, counts: Vec<u64>, chosen: u64, width: f32,
+    pick: |u64| -> Msg,
+) {
+    let st = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.weak_line), border_w: 1.0, radius: RADIUS_CONTROL })
+    v.row(key, ui.Box { w: .Fixed { pt: width * labels.len().to_f32() }, h: .Fixed { pt: 30.0 }, style: st }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == chosen
+            let clear = ui.Color.clear()
+            let look = Look {
+                w: .Fixed { pt: width }, h: 30.0
+                bg: if on { p.bg } else { clear }, line: if on { p.line } else { clear }, hover: if on { p.bg } else { p.hover }
+            }
+            press(mut v, "segment$i", labels[i], look, pick(i)) { mut v =>
+                word(mut v, "label", labels[i], if on { strong_font() } else { body_font() }, if on { p.text } else { p.muted })
+                if i < counts.len() && counts[i] > 0 { pill(mut v, p, "count", "${counts[i]}", true) }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Icon { Right, Down, More, Copy, Clear, Pause, Play, Settings, Close, Eye, EyeOff }
+
+/// Line icons on a 16-point grid, so that they need no icon font.
+pub fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui.Color) {
+    let k = size / 16.0
+    let ink = color
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        let st = ui.canvas.StrokeStyle { width: 1.4 * std.num.max<f32>(k, 0.85), ink, caps: 1u32 }
+        match icon {
+            .Right => lines(mut c, k, st, [6.0f32, 4.0, 10.0, 8.0, 6.0, 12.0])
+            .Down => lines(mut c, k, st, [3.0f32, 6.0, 8.0, 11.0, 13.0, 6.0])
+            .More => for x in [3.5f32, 8.0, 12.5] { c.arc(pt(x * k, 8.0 * k), 0.8 * k, 0.0, 6.2832, st) }
+            .Copy => {
+                lines(mut c, k, st, [5.5f32, 5.5, 12.5, 5.5, 12.5, 13.0, 5.5, 13.0, 5.5, 5.5])
+                lines(mut c, k, st, [10.5f32, 3.0, 3.5, 3.0, 3.5, 10.5])
+            }
+            .Clear => {
+                lines(mut c, k, st, [3.5f32, 4.5, 12.5, 4.5])
+                lines(mut c, k, st, [6.5f32, 4.5, 6.5, 3.0, 9.5, 3.0, 9.5, 4.5])
+                lines(mut c, k, st, [5.0f32, 4.5, 5.5, 13.0, 10.5, 13.0, 11.0, 4.5])
+            }
+            .Pause => {
+                lines(mut c, k, st, [5.5f32, 4.0, 5.5, 12.0])
+                lines(mut c, k, st, [10.5f32, 4.0, 10.5, 12.0])
+            }
+            .Play => lines(mut c, k, st, [5.0f32, 3.5, 12.0, 8.0, 5.0, 12.5, 5.0, 3.5])
+            .Settings => {
+                lines(mut c, k, st, [3.0f32, 5.0, 13.0, 5.0])
+                lines(mut c, k, st, [3.0f32, 11.0, 13.0, 11.0])
+                c.arc(pt(6.0 * k, 5.0 * k), 1.3 * k, 0.0, 6.2832, st)
+                c.arc(pt(10.5 * k, 11.0 * k), 1.3 * k, 0.0, 6.2832, st)
+            }
+            .Close => {
+                lines(mut c, k, st, [4.0f32, 4.0, 12.0, 12.0])
+                lines(mut c, k, st, [12.0f32, 4.0, 4.0, 12.0])
+            }
+            .Eye | .EyeOff => {
+                c.quad_bezier(pt(1.75 * k, 8.0 * k), pt(8.0 * k, -0.5 * k), pt(14.25 * k, 8.0 * k), st)
+                c.quad_bezier(pt(1.75 * k, 8.0 * k), pt(8.0 * k, 16.5 * k), pt(14.25 * k, 8.0 * k), st)
+                if icon == .Eye {
+                    c.arc(pt(8.0 * k, 8.0 * k), 2.0 * k, 0.0, 6.2832, st)
+                } else {
+                    lines(mut c, k, st, [2.5f32, 2.5, 13.5, 13.5])
+                }
+            }
+        }
+    })
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+/// A line through the points, given as x, y pairs on the 16-point grid.
+priv fn lines(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, xy: [f32]) {
+    let i: u64 = 2
+    while i + 1 < xy.len() {
+        c.line(pt(xy[i - 2] * k, xy[i - 1] * k), pt(xy[i] * k, xy[i + 1] * k), st)
+        i += 2
+    }
+}

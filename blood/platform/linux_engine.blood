@@ -46,6 +46,7 @@ pub struct Engine {
     priv reading_problem: bool = false
     priv sending_problem: bool = false
     priv wheel_rest: i32 = 0
+    priv report_movement: bool = false
     priv last_touch: Option<TouchSnapshot> = .None
 }
 
@@ -66,6 +67,7 @@ pub fn Engine.command(mut e: Engine, move c: InputCommand) -> bool {
         .SetMappingsEnabled { on } => { e.mapping.set_enabled(on); false }
         .Connected { containers } => { e.connected = containers; false }
         .SetReadWhileBlocked { on } => { e.touch.read_while_blocked = on; true }
+        .ReportMovement { on } => { e.report_movement = on; false }
         .AllowTouch { device_key } => {
             e.touch.collections.retain { c => c.device_key != device_key }
             true
@@ -119,10 +121,12 @@ pub fn Engine.close(mut e: Engine) needs { Evdev } {
 }
 
 priv fn Engine.scan(mut e: Engine, mut out: Vec<Update>) needs { Evdev } {
-    let nodes = Evdev.nodes() ?? []
+    let found = Evdev.nodes()
+    let nodes = found.clone() ?? []
     e.ignored.retain { n => nodes.contains(n) }
     // Permissions can change while the app runs, and a new node starts out unreadable until udev has set them.
     e.denied.clear()
+    if found.is_none() { e.denied.push("/dev/input") }
     for node in nodes {
         if e.ignored.contains(node) || e.devices.find_index({ d => d.node == node }).is_some() { continue }
         match Evdev.open(node) {
@@ -244,6 +248,7 @@ priv fn Engine.packet(mut e: Engine, i: u64, packet: Vec<RawEvent>, now: idi.cor
     e.devices[i].reader.decode(mut e.decoder, id, now, packet, mut decoded)
     let info = e.devices[i].info.clone()
     for ev in decoded.events {
+        if ev.is_movement && !e.report_movement { continue }
         let event = ev.clone()
         let fired = e.mapping.matching(event, info)
         if !fired.is_empty() {

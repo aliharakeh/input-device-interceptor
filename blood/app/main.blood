@@ -1,30 +1,235 @@
-/// Entry point. For now one window that shows how the core describes a key, to prove the toolchain and the `ui`
-/// package on Windows; `docs/blood-rewrite-plan.md` says what replaces it.
+/// Entry point: start-up, the background threads and the main loop.
 namespace idi.app
 
+/// What the command line asked for.
 @derive(Copy, Eq, Show)
-priv enum Msg { ToggleDark }
-
-@derive(Copy)
-priv struct State { dark: bool = true }
-
-priv fn theme(s: State) -> ui.tokens.Theme { if s.dark { .Dark } else { .Light } }
-
-priv fn draw(s: State, mut v: ui.View<Msg>) {
-    let key = idi.core.tables.key_describe(0xAF)
-    v.col("root", ui.Box { gap: 12.0 }) { mut v =>
-        v.label(key.name)
-        v.label(key.behavior)
-        ui.kit.switch(mut v, "dark", "Dark theme", s.dark, .ToggleDark, theme(s))
-    }
+pub struct Options {
+    /// Started at sign-in: stay hidden.
+    pub background: bool = false
+    /// Made-up devices, no hardware, nothing saved.
+    pub demo: bool = false
+    pub section: Section = .Stream
+    pub settings: bool = false
+    pub theme: Option<idi.core.Theme> = .None
 }
 
-priv fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
-    match move msg {
-        .ToggleDark => s.dark = !s.dark
+pub fn Options.parse(args: Vec<str>) -> Options {
+    let o = Options {}
+    for a in args {
+        match a {
+            // `--startup` is what the entry of earlier versions says.
+            "--background" | "--startup" => o.background = true
+            "--demo" => o.demo = true
+            "--mappings" => o.section = .Mappings
+            "--touch" => o.section = .Touch
+            "--sound" => o.section = .Sound
+            "--settings" => o.settings = true
+            "--light" => o.theme = .Some(.Light)
+            "--dark" => o.theme = .Some(.Dark)
+            _ => {}
+        }
     }
+    o
 }
+
+@derive(Copy, Eq, Show)
+pub enum Win { Main }
+
+const TITLE: str = "Input Device Interceptor"
+/// How long the loop sleeps when nothing happens: news from the threads waits at most this long.
+const WAIT_MS: u64 = 40
+const HIDDEN_WAIT_MS: u64 = 250
+const NOTE_INTERVAL_MS: u64 = 500
+
+priv fn clock_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.app.run("Input Device Interceptor", 960.0, 640.0, State {}, draw, on) }
+    provide {
+        std.sys.Host
+        ui.WindowHost
+        std.tasks.PoolTasks
+        idi.platform.InputSys
+        idi.platform.Evdev.Live
+        idi.platform.Radio.BlueZ
+        idi.platform.AudioOutputs.Pulse
+        idi.platform.Desktop.Freedesktop
+    } {
+        let args: Vec<str> = []
+        let i: u64 = 0
+        while std.sys.Env.arg(i) is .Some(a) { args.push(a.clone()); i += 1 }
+        let options = Options.parse(args)
+        if options.demo { return run_demo(options) }
+        let .Some(store) = idi.core.Store.from_env() else {
+            complain("No folder for the settings: the user's configuration folder is unknown.")
+            return 1
+        }
+        match (try idi.platform.claim_instance(store)) {
+            .Err(e) => {
+                complain("Could not use ${store.dir}: $e")
+                1
+            }
+            .Ok(.None) => {
+                let _ = idi.platform.request_show(store)
+                0
+            }
+            .Ok(.Some(lock)) => {
+                run_app(options, store)
+                std.sys.Fs.Lock.release(move lock)
+                0
+            }
+        }
+    }
 }
+
+priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, dark: bool) {
+    sh.window_with(.Main, TITLE, ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 1180.0, h: 780.0 }
+            min: .Some(ui.app.Size { w: 900.0, h: 600.0 })
+            close: .Ask
+            visible: s.visible
+        }
+        theme: Palette.of(s.is_dark(dark)).kit()
+        motion: if s.settings.reduce_motion { .Reduced } else { .Full }
+        capacity: 4096
+    })
+    sh.on_close(.CloseWindow)
+}
+
+/// The window with made-up data; what it would do outside is dropped.
+priv fn run_demo(o: Options) -> u8 needs { std.sys.Random, ui.WindowHost } {
+    let s = State.demo()
+    if o.section == .Sound { s.select(demo_headset()) }
+    s.section = o.section
+    s.settings_open = o.settings
+    if o.theme is .Some(t) { s.settings.theme = t }
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(WAIT_MS)
+    while next_turn(mut r, mut s, true) {
+        if advance(mut s) { r.invalidate_all() }
+        for e in s.take_effects() {
+            if e is .Copy { text } { copy(mut r, text) }
+            if e is .Input { command: .Stop } { r.request_quit() }
+        }
+    }
+    0
+}
+
+priv fn next_turn(mut r: ui.app.Runner<Win, Msg>, mut s: State, dark: bool) -> bool needs { ui.WindowHost, std.sys.Random } {
+    r.next(
+        mut s
+        |s, mut sh| shell(s, mut sh, dark)
+        |_w, s, mut v| draw(s, mut v, dark)
+        |mut s, move m, mut _c| s.on(move m)
+    )
+}
+
+/// Moves the state's clock; true when the window has to be drawn for it.
+priv fn advance(mut s: State) -> bool {
+    let waiting = s.is_waiting()
+    s.tick(clock_ms())
+    waiting
+}
+
+priv fn copy(mut r: ui.app.Runner<Win, Msg>, text: str) needs { ui.WindowHost } {
+    let _ = r.with_window(.Main, { mut w => { let _ = w.clipboard_write(text) } })
+}
+
+/// Reads what is saved. A file that can't be read is left alone and named.
+priv fn load(mut s: State, store: idi.core.Store) -> idi.core.TouchBlockState needs { std.sys.Fs, std.sys.Random } {
+    let settings = store.load_settings()
+    let rules = store.load_mappings()
+    let volumes = store.load_volumes()
+    let touch = store.load_touch_block()
+    for problem in [settings.problem.clone(), rules.problem.clone(), volumes.problem.clone(), touch.problem.clone()] {
+        if problem is .Some(text) { s.toast(text, .Warning) }
+    }
+    s.settings = settings.value
+    s.rules = rules.value
+    s.volumes = volumes.value
+    s.data_folder = store.dir.clone()
+    touch.value
+}
+
+priv fn run_app(o: Options, store: idi.core.Store) needs {
+    std.sys.Fs, std.sys.Random, std.sys.Clock, std.tasks.Tasks, ui.WindowHost
+    idi.platform.Evdev, idi.platform.Radio, idi.platform.AudioOutputs, idi.platform.Desktop
+} {
+    let s = State.new()
+    s.clock = clock_ms()
+    let touch = load(mut s, store)
+    s.visible = !o.background && !s.settings.start_minimized
+    s.autostart = idi.platform.Desktop.autostart()
+    let input = std.sync.Channel.unbounded<idi.platform.InputCommand>()
+    let system = std.sync.Channel.unbounded<idi.platform.SystemCommand>()
+    let updates = std.sync.Channel.unbounded<idi.platform.Update>()
+    let start = idi.platform.InputOptions { store: store.clone(), rules: s.rules.clone(), touch }
+    scope {
+        let a = fork {
+            input.with_receiver { commands =>
+                let out = updates.sink()
+                idi.platform.run_linux_input(start.clone(), commands, out)
+                out.release()
+            }
+        }
+        let b = fork {
+            system.with_receiver { commands =>
+                let out = updates.sink()
+                idi.platform.run_system(commands, out)
+                out.release()
+            }
+        }
+        window_loop(mut s, store, input, system, updates)
+        let _ = input.try_send(.Stop)
+        let _ = system.try_send(.Stop)
+        (move a).join()
+        (move b).join()
+    }
+    std.sync.Channel.release(move input)
+    std.sync.Channel.release(move system)
+    std.sync.Channel.release(move updates)
+}
+
+/// Runs the window until the app may leave: after `Quit`, once the input thread has given every device back.
+priv fn window_loop(
+    mut s: State, store: idi.core.Store, input: std.sync.Channel<idi.platform.InputCommand>
+    system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>,
+) needs { std.sys.Fs, std.sys.Random, ui.WindowHost, idi.platform.Desktop } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    let dark = idi.platform.Desktop.prefers_dark()
+    let next_note: u64 = 0
+    let leaving = false
+    while next_turn(mut r, mut s, dark) && !leaving {
+        let news = advance(mut s)
+        while updates.try_recv() is .Ok(u) { s.apply(move u); news = true }
+        if s.clock >= next_note {
+            next_note = s.clock + NOTE_INTERVAL_MS
+            if idi.platform.show_requested(store) { s.visible = true; news = true }
+        }
+        for e in s.take_effects() {
+            news = true
+            match e {
+                .Input { command } => { let _ = input.try_send(command.clone()) }
+                .System { command } => { let _ = system.try_send(command) }
+                .SaveRules => if (try store.save_mappings(s.rules)) is .Err(e) { unsaved(mut s, "the mappings", "$e") }
+                .SaveSettings => if (try store.save_settings(s.settings)) is .Err(e) { unsaved(mut s, "the settings", "$e") }
+                .SaveVolumes => if (try store.save_volumes(s.volumes)) is .Err(e) { unsaved(mut s, "the volumes", "$e") }
+                .SetAutostart { on } => if !idi.platform.Desktop.set_autostart(on) {
+                    s.autostart = idi.platform.Desktop.autostart()
+                    s.toast("Could not change starting at sign-in.", .Error)
+                }
+                .OpenUrl { url } => if !idi.platform.Desktop.open_url(url) { s.toast("Could not open $url", .Error) }
+                .Copy { text } => copy(mut r, text)
+                .Exit => leaving = true
+            }
+        }
+        r.set_idle_wait_ms(if s.visible { WAIT_MS } else { HIDDEN_WAIT_MS })
+        if news { r.invalidate_all() }
+    }
+}
+
+priv fn unsaved(mut s: State, what: str, why: str) { s.toast("Could not save $what: $why", .Error) }

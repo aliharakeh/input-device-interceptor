@@ -1,0 +1,93 @@
+/// What the window's controls say, and what the app then has to do outside its own state.
+namespace idi.app
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Selection {
+    Nothing
+    Bluetooth { container: idi.core.Guid }
+    Device { id: idi.core.DeviceId }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Section { Stream, Mappings, Touch, Sound }
+
+@derive(Copy, Eq, Show)
+pub enum Filter { Applied, Releases, Movement }
+
+@derive(Copy, Eq, Show)
+pub enum Modifier { Ctrl, Alt, Shift, Win }
+
+/// The one popup that can be open.
+@derive(Copy, Eq, Show)
+pub enum Popup {
+    Closed
+    AddRule
+    RuleMenu { id: idi.core.Guid }
+    Operation { id: idi.core.Guid }
+    Key { id: idi.core.Guid }
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// Time passed: expire what is due and save what was changed.
+    Tick
+    /// The background threads have news.
+    Wake
+    CloseWindow
+    Select { what: Selection }
+    ToggleExpanded { container: idi.core.Guid }
+    Unhide { key: str }
+    ToggleHiddenSelection
+    ToggleHiddenList
+    OpenSection { section: Section }
+    ToggleFilter { which: Filter }
+    Search { text: str }
+    TogglePause
+    CopyRows
+    ClearRows
+    ShowDetail { seq: u64 }
+    CloseDetail
+    Remap
+    OpenPopup { popup: Popup }
+    AddRule { index: u64 }
+    ToggleRule { id: idi.core.Guid }
+    DuplicateRule { id: idi.core.Guid }
+    DeleteRule { id: idi.core.Guid }
+    SetOperation { id: idi.core.Guid, operation: idi.core.MappingOperation }
+    SetScroll { id: idi.core.Guid, position: f32 }
+    ToggleModifier { id: idi.core.Guid, which: Modifier }
+    SetKey { id: idi.core.Guid, vk: u16 }
+    ToggleBlock { id: idi.core.Guid }
+    TouchAction
+    ToggleTouchReading
+    ToggleVolume
+    SetVolume { level: f32 }
+    ApplyVolume
+    UseCurrentVolume
+    ToggleMappings
+    OpenSettings
+    CloseSettings
+    ToggleAutostart
+    ToggleCloseToTray
+    ToggleStartMinimized
+    ToggleReduceMotion
+    SetTheme { theme: idi.core.Theme }
+    UndoDelete
+    DismissToast { id: u64 }
+    Quit
+}
+
+/// Work outside the state, done by `main` in order.
+@derive(Eq, Show)
+pub enum Effect {
+    Input { command: idi.platform.InputCommand }
+    System { command: idi.platform.SystemCommand }
+    SaveRules
+    SaveSettings
+    SaveVolumes
+    SetAutostart { on: bool }
+    OpenUrl { url: str }
+    Copy { text: str }
+    /// Everything is given back: leave.
+    Exit
+}

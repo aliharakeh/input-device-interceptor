@@ -1,0 +1,479 @@
+/// What is under the tabs: the stream, the mappings, touch and sound; and the settings.
+namespace idi.app
+
+/// Rows drawn at once; the search and the copied text reach all of them.
+pub const DRAWN_ROWS: u64 = 200
+
+// ---------------------------------------------------------------------------------------------- stream
+
+pub fn stream(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    v.row("stream-bar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        toggle_chip(mut v, p, "applied", "Applied", s.applied_only, .ToggleFilter { which: .Applied })
+        toggle_chip(mut v, p, "releases", "Releases & repeats", s.show_releases, .ToggleFilter { which: .Releases })
+        toggle_chip(mut v, p, "movement", "Movement", s.record_movement, .ToggleFilter { which: .Movement })
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        let st = v.style(ui.Style {
+            bg: .Some(p.bg), border: .Some(p.line), border_w: 1.0, radius: RADIUS_CONTROL, font: body_font()
+            color: .Some(p.text), pad: ui.Insets { left: 10.0, right: 10.0, top: 6.0, bottom: 6.0 }
+        })
+        let spec = ui.FieldSpec { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 30.0 }, style: st }
+        v.field("search", "Search the stream", s.search, spec, |move text| .Search { text })
+        button(mut v, p, "pause", if s.paused { "Resume" } else { "Pause" }, .Ghost, .Some(if s.paused { .Play } else { .Pause }), true, .TogglePause)
+        button(mut v, p, "copy", "Copy", .Ghost, .Some(.Copy), true, .CopyRows)
+        button(mut v, p, "clear", "Clear", .Ghost, .Some(.Clear), true, .ClearRows)
+    }
+    let rows = s.visible_rows(DRAWN_ROWS)
+    let detail = s.detail_row()
+    v.row("stream", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        if rows.is_empty() {
+            empty_stream(s, mut v, p)
+        } else {
+            table(s, mut v, p, rows, width - if detail.is_some() { 292.0 } else { 0.0 })
+        }
+        if detail is .Some(i) { details(mut v, p, s.events[i]) }
+    }
+}
+
+priv fn empty_stream(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let text = if !s.events.is_empty() {
+        "Nothing matches the filters."
+    } else if s.paused {
+        "Paused. Resume to record new inputs."
+    } else {
+        "Inputs from this device show up here."
+    }
+    let st = card_style(mut v, p, 20.0, 20.0)
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        word(mut v, "text", text, body_font(), p.muted)
+        if !s.record_movement {
+            word(mut v, "hint", "Movement is not recorded. Turn the Movement chip on to see it.", caption_font(), p.faint)
+        }
+    }
+}
+
+const TITLES: [str; 7] = ["Time", "Action", "Button", "Code", "Default behavior", "Collection", "Details"]
+
+/// The column widths that fill `width`.
+priv fn columns(width: f32) -> [f32; 7] {
+    let rest = std.num.max<f32>(width - 106.0 - 84.0 - 100.0, 200.0)
+    [106.0f32, 84.0, rest * 0.22, 100.0, rest * 0.38, rest * 0.20, rest * 0.20]
+}
+
+priv fn table(s: State, mut v: ui.View<Msg>, p: Palette, rows: Vec<u64>, width: f32) {
+    let w = columns(width)
+    v.col("table", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("titles", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+            for i in 0..7u64 { cell(mut v, "title$i", TITLES[i], strong_font(), p.muted, w[i]) }
+        }
+        let rule = v.style(ui.Style { bg: .Some(p.weak_line) })
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+        v.scroll("rows", ui.Box.fill()) { mut v =>
+            for n in 0..rows.len() {
+                let i = rows[n]
+                let seq = s.events[i].seq
+                let look = Look {
+                    w: .Fill, h: 28.0, center: false, radius: 4.0, hover: p.hover
+                    bg: if s.detail == .Some(seq) {
+                        p.wash(p.accent, 0.14)
+                    } else if n % 2 == 1 {
+                        ui.Color.mix_srgb(p.bg, p.text, 0.035)
+                    } else {
+                        ui.Color.clear()
+                    }
+                }
+                press(mut v, "row$seq", "${s.events[i].event.action} ${s.events[i].event.name}", look, .ShowDetail { seq }) { mut v =>
+                    row_cells(mut v, p, s.events[i], w)
+                }
+            }
+            if rows.len() == DRAWN_ROWS {
+                empty_more(mut v, p)
+            }
+        }
+    }
+}
+
+priv fn empty_more(mut v: ui.View<Msg>, p: Palette) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    v.col("more", ui.Box { w: .Fill, h: .Hug, style: st }) { mut v =>
+        caption(mut v, p, "text", "Only the newest $DRAWN_ROWS rows are shown. Search to find older ones; Copy takes all of them.")
+    }
+}
+
+priv fn cell(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: ui.Color, width: f32) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 0.0, top: 0.0, bottom: 0.0 } })
+    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, style: st }) { mut v =>
+        line(mut v, "text", text, font, color, width - 14.0)
+    }
+}
+
+priv fn row_cells(mut v: ui.View<Msg>, p: Palette, r: StreamRow, w: [f32; 7]) {
+    // The gap `press` puts between children would shift the columns away from their titles.
+    v.row("cells", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        cell(mut v, "time", r.event.time_text(), mono_font(), p.muted, w[0])
+        cell(mut v, "action", r.event.action, body_font(), p.text, w[1])
+        cell(mut v, "button", r.event.name, body_font(), p.text, w[2])
+        cell(mut v, "code", r.event.code, mono_font(), p.text, w[3])
+        cell(mut v, "behavior", r.event.behavior, body_font(), p.muted, w[4])
+        cell(mut v, "collection", r.device.kind, body_font(), p.muted, w[5])
+        cell(mut v, "details", r.event.details, mono_font(), p.muted, w[6])
+    }
+}
+
+priv fn details(mut v: ui.View<Msg>, p: Palette, r: StreamRow) {
+    let st = card_style(mut v, p, 16.0, 14.0)
+    v.col("details", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fill, gap: 10.0, style: st }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            word(mut v, "text", "Details", title_font(), p.text)
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            icon_button(mut v, p, "close", "Close details", .Close, .CloseDetail)
+        }
+        v.scroll("fields", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            detail(mut v, p, "Time", r.event.time_text(), true)
+            detail(mut v, p, "Action", r.event.action, false)
+            detail(mut v, p, "Button", r.event.name, false)
+            detail(mut v, p, "Code", r.event.code, true)
+            detail(mut v, p, "Default behavior", r.event.behavior, false)
+            detail(mut v, p, "Device", r.device.display(), false)
+            detail(mut v, p, "VID:PID", r.device.vid_pid.clone() ?? "", true)
+            detail(mut v, p, "Details", r.event.details, true)
+            let trigger = match r.event.trigger_id { .Some(t) => idi.core.triggers.describe(t), .None => "" }
+            detail(mut v, p, "Trigger", trigger, false)
+        }
+    }
+}
+
+priv fn detail(mut v: ui.View<Msg>, p: Palette, label: str, value: str, mono: bool) {
+    v.col(label, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        caption(mut v, p, "label", label)
+        say(mut v, "value", if value.is_empty() { "—" } else { value }, if mono { mono_font() } else { body_font() }, p.text)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- mappings
+
+pub fn mappings(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let triggers = s.trigger_options()
+    let labels: Vec<str> = [idi.core.triggers.describe(t) for t in triggers]
+    // Nothing is known for this kind of device yet: choosing this line only closes the list.
+    if labels.is_empty() { labels.push("Press a button on the device first") }
+    v.row("mappings-header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+        v.col("title", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            say(mut v, "text", "Mappings", title_font(), p.text)
+            caption(mut v, p, "hint", if s.mappings_enabled {
+                "Rules run while the master Mappings switch is on."
+            } else {
+                "The master Mappings switch is off: no rule runs."
+            })
+        }
+        select(
+            mut v, p, "add"
+            Choices { label: "Add mapping", value: "+ Add mapping", options: labels, open: s.popup == .AddRule, width: 240.0 }
+            .OpenPopup { popup: .AddRule }, |i| .AddRule { index: i },
+        )
+    }
+    let rules = s.selected_rules()
+    v.scroll("rules", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        if rules.is_empty() { no_rules(s, mut v, p) }
+        for i in rules { rule_card(s, mut v, p, s.rules[i], width) }
+        // Room to scroll the last rule's menus into view.
+        if !rules.is_empty() { v.spacer("room", .Fill, .Fixed { pt: 110.0 }) }
+    }
+}
+
+priv fn no_rules(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let st = card_style(mut v, p, 20.0, 28.0)
+    v.col("none", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, style: st }) { mut v =>
+        word(mut v, "title", "No mappings for ${s.selected_name()} yet.", strong_font(), p.text)
+        word(
+            mut v, "hint"
+            "Press a button or swipe on it, then choose “Remap this”, or pick a trigger from “+ Add mapping”."
+            body_font(), p.muted,
+        )
+    }
+}
+
+priv fn rule_card(s: State, mut v: ui.View<Msg>, p: Palette, r: idi.core.MappingRule, width: f32) {
+    let id = r.id
+    let focused = s.focus_rule == .Some(id)
+    let st = v.style(ui.Style {
+        bg: .Some(p.surface), border: .Some(if focused { p.wash(p.accent, 0.6) } else { p.weak_line }), border_w: 1.0
+        radius: RADIUS_CARD, pad: ui.Insets { left: 14.0, right: 14.0, top: 10.0, bottom: 12.0 }
+    })
+    v.col("rule-$id", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st }) { mut v =>
+        v.row("sentence", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            switch(mut v, p, "enabled", "Enable mapping for ${r.trigger_label()}", Toggle { on: r.enabled }, .ToggleRule { id })
+            v.spacer("space", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            word(mut v, "when", "When", body_font(), p.muted)
+            word(mut v, "trigger", fit(mut v, r.trigger_label(), strong_font(), width * 0.4), strong_font(), if r.enabled { p.text } else { p.muted })
+            word(mut v, "do", "do", body_font(), p.muted)
+            let operations = idi.core.menu_operations()
+            let labels: Vec<str> = [o.label() for o in operations]
+            let chosen: Option<u64> = .None
+            for i in 0..labels.len() { if operations[i] == r.operation { chosen = .Some(i) } }
+            select(
+                mut v, p, "operation"
+                Choices {
+                    label: "Action", value: r.operation.label(), options: labels, chosen, width: 210.0, framed: false
+                    open: s.popup == .Operation { id }
+                }
+                .OpenPopup { popup: .Operation { id } }, |i| .SetOperation { id, operation: idi.core.menu_operations()[i] },
+            )
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            v.col("more", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .End }) { mut v =>
+                icon_button(mut v, p, "open", "Mapping actions", .More, .OpenPopup { popup: .RuleMenu { id } })
+                if (s.popup == .RuleMenu { id }) {
+                    menu(mut v, p, "menu", ["Duplicate", "Delete"], .None, 130.0, |i| {
+                        if i == 0 { .DuplicateRule { id } } else { .DeleteRule { id } }
+                    })
+                }
+            }
+        }
+        let indent = v.style(ui.Style { pad: ui.Insets { left: 48.0, right: 0.0, top: 0.0, bottom: 0.0 } })
+        v.row("action", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: indent }) { mut v =>
+            match r.operation {
+                .ScrollUp | .ScrollDown => scroll_amount(mut v, p, r)
+                .Keyboard => shortcut(mut v, p, r)
+                .BlockOnly => word(mut v, "only", idi.core.Host.current().text("Only blocks Windows' default for this input."), caption_font(), p.muted)
+            }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            word(mut v, "block-label", if idi.core.Host.current() == .Windows { "Block Windows default" } else { "Block default" }, caption_font(), p.muted)
+            switch(mut v, p, "block", "Block the default action", Toggle { on: r.block_default && r.can_block(), enabled: r.can_block() }, .ToggleBlock { id })
+        }
+        if !r.can_block() {
+            v.row("why", ui.Box { w: .Fill, h: .Hug, style: indent }) { mut v => caption(mut v, p, "text", r.block_hint()) }
+        }
+    }
+}
+
+priv fn scroll_amount(mut v: ui.View<Msg>, p: Palette, r: idi.core.MappingRule) {
+    let id = r.id
+    let one = r.scroll_amount == 1.0
+    slider(mut v, p, "amount", "Scroll amount in notches", slider_of(r.scroll_amount), 220.0, |x| .SetScroll { id, position: x })
+    word(mut v, "value", "${idi.core.text.fixed(r.scroll_amount, 2)} notch${if one { "" } else { "es" }}", mono_font(), p.text)
+}
+
+priv fn shortcut(mut v: ui.View<Msg>, p: Palette, r: idi.core.MappingRule) {
+    let id = r.id
+    let m = r.modifiers
+    let win = if idi.core.Host.current() == .Windows { "Win" } else { "Super" }
+    toggle_chip(mut v, p, "ctrl", "Ctrl", m.ctrl, .ToggleModifier { id, which: .Ctrl })
+    toggle_chip(mut v, p, "alt", "Alt", m.alt, .ToggleModifier { id, which: .Alt })
+    toggle_chip(mut v, p, "shift", "Shift", m.shift, .ToggleModifier { id, which: .Shift })
+    toggle_chip(mut v, p, "win", win, m.win, .ToggleModifier { id, which: .Win })
+    button(mut v, p, "key", "Key: ${idi.core.shortcut_key_name(r.key_vk)}", .Neutral, .None, true, .OpenPopup { popup: .Key { id } })
+    word(mut v, "text", r.key_combo_text(), mono_font(), p.text)
+}
+
+/// The list of keys a shortcut can press, over the window: it is too long to hang under its button.
+pub fn key_picker(s: State, mut v: ui.View<Msg>, p: Palette, id: idi.core.Guid) {
+    let .Some(at) = s.rules.find_index({ r => r.id == id }) else { return }
+    let vk = s.rules[at].key_vk
+    dialog(mut v, p, "keys", 420.0, .OpenPopup { popup: .Closed }) { mut v =>
+        dialog_title(mut v, p, "Choose a key", .OpenPopup { popup: .Closed })
+        v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: 340.0 }, gap: 6.0 }) { mut v =>
+            let keys = idi.core.shortcut_keys()
+            let row: u64 = 0
+            while row * KEYS_PER_ROW < keys.len() {
+                let first = row * KEYS_PER_ROW
+                v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    for i in first..std.num.min<u64>(first + KEYS_PER_ROW, keys.len()) {
+                        let on = keys[i].vk == vk
+                        let look = Look {
+                            w: .Fixed { pt: 121.0 }, h: 30.0, hover: p.hover
+                            bg: if on { p.wash(p.accent, 0.16) } else { p.raised }, line: if on { p.accent } else { p.weak_line }
+                        }
+                        press(mut v, "key$i", keys[i].name, look, .SetKey { id, vk: keys[i].vk }) { mut v =>
+                            word(mut v, "name", fit(mut v, keys[i].name, body_font(), 108.0), body_font(), if on { p.accent } else { p.text })
+                        }
+                    }
+                }
+                row += 1
+            }
+        }
+    }
+}
+
+const KEYS_PER_ROW: u64 = 3
+
+// ---------------------------------------------------------------------------------------------- touch
+
+pub fn touch(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let .Some(panel) = s.touch_panel() else { return }
+    let host = idi.core.Host.current()
+    let color = match panel.action { .GetHidHide => p.runs, .Allow => p.mapped, .Block => p.info }
+    notice(mut v, p, "touch-status", color, panel.title, panel.status)
+    v.row("touch-action", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        let kind: ButtonKind = if panel.action == .Allow { .Neutral } else { .Contrast }
+        button(mut v, p, "button", panel.action.label(host), kind, .None, panel.action_enabled, .TouchAction)
+    }
+    if !panel.read_visible { return }
+    let st = card_style(mut v, p, 16.0, 14.0)
+    v.col("touch-reading", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st }) { mut v =>
+        setting(
+            mut v, p, "read", "Read touch for mappings"
+            host.text("The app reads the hidden touch channel itself, so touch mappings keep working while Windows can't see it.")
+            Toggle { on: panel.read_checked, enabled: panel.read_enabled }, .ToggleTouchReading,
+        )
+    }
+}
+
+/// A named switch with an explanation.
+priv fn setting(
+    mut v: ui.View<Msg>, p: Palette, key: str, label: str, hint: str, toggle: Toggle, move msg: Msg,
+) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            say(mut v, "label", label, strong_font(), p.text)
+            caption(mut v, p, "hint", hint)
+        }
+        switch(mut v, p, "switch", label, toggle, move msg)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- sound
+
+pub fn sound(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let .Some(b) = s.selected_bluetooth() else { return }
+    let container = s.bluetooth[b].container_id
+    let current = s.current_volume(container)
+    let level = current ?? 0.5
+    let on = false
+    if s.volumes.find(container) is .Some(i) { level = s.volumes.devices[i].level; on = s.volumes.devices[i].enabled }
+    let outputs = card_style(mut v, p, 16.0, 14.0)
+    v.col("outputs", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: outputs }) { mut v =>
+        say(mut v, "title", "Audio outputs", strong_font(), p.text)
+        for i in s.selected_audio() {
+            let state = if !s.audio[i].active {
+                "Not connected"
+            } else if s.audio[i].volume is .Some(x) {
+                "${idi.core.percent_text(x)}${if s.audio[i].muted { " · muted" } else { "" }}"
+            } else {
+                "Active"
+            }
+            v.row("output$i", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                line(mut v, "name", s.audio[i].name, body_font(), p.text, width - 220.0)
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                word(mut v, "state", state, mono_font(), p.muted)
+            }
+        }
+    }
+    let st = card_style(mut v, p, 16.0, 14.0)
+    v.col("default", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: st }) { mut v =>
+        setting(
+            mut v, p, "set", "Set volume when connected"
+            "Saved for this device. The app sets it when it starts and every time the device connects."
+            Toggle { on }, .ToggleVolume,
+        )
+        if !on {
+            caption(mut v, p, "off", idi.core.Host.current().text("Off: Windows keeps whatever volume the device had."))
+            return
+        }
+        v.row("level", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            slider(mut v, p, "slider", "Default volume", level, 260.0, |x| .SetVolume { level: x })
+            word(mut v, "text", idi.core.percent_text(level), mono_font(), p.text)
+        }
+        v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, p, "apply", "Apply now", .Neutral, .None, current.is_some(), .ApplyVolume)
+            button(mut v, p, "use", "Use current volume", .Neutral, .None, current.is_some(), .UseCurrentVolume)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- settings
+
+/// A panel over a dimmed window; Escape and a click beside it send `close`.
+priv fn dialog(
+    mut v: ui.View<Msg>, p: Palette, key: str, width: f32, move close: Msg, body: |mut ui.View<Msg>| -> (),
+) {
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, if p.dark { 0.55 } else { 0.32 })) })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: clear })
+        v.on_click(close.clone())
+        v.decorative()
+        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true, bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 12.0
+                shadow_blur: 30.0, shadow_dy: 12.0, shadow_alpha: 0.35, pad: ui.Insets.all(18.0)
+            })
+            v.col("panel", ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 16.0, style: st }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, close.clone())
+                body(mut v)
+            }
+        }
+    }
+}
+
+priv fn dialog_title(mut v: ui.View<Msg>, p: Palette, text: str, move close: Msg) {
+    v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        word(mut v, "text", text, title_font(), p.text)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        icon_button(mut v, p, "close", "Close", .Close, move close)
+    }
+}
+
+pub fn settings(s: State, mut v: ui.View<Msg>, p: Palette) {
+    dialog(mut v, p, "settings", 540.0, .CloseSettings, { mut v => settings_body(s, mut v, p) })
+}
+
+priv fn settings_body(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let windows = idi.core.Host.current() == .Windows
+    dialog_title(mut v, p, "Settings", .CloseSettings)
+    let c = s.settings.clone()
+    setting(
+        mut v, p, "autostart", if windows { "Start with Windows" } else { "Start when you sign in" }
+        if windows { "Starts hidden in the tray when you sign in." } else { "Starts hidden, in the background." }
+        Toggle { on: s.autostart }, .ToggleAutostart,
+    )
+    setting(
+        mut v, p, "minimized", "Start minimized"
+        if windows {
+            "Open hidden in the tray every time the app starts; use the tray icon to show it."
+        } else {
+            "Open hidden every time the app starts; start it again to show the window."
+        }
+        Toggle { on: c.start_minimized }, .ToggleStartMinimized,
+    )
+    setting(
+        mut v, p, "tray", if windows { "Close to tray" } else { "Keep running when closed" }
+        if windows {
+            "The close button hides the window; use Quit to exit."
+        } else {
+            "The close button hides the window; start the app again to show it, or use Quit to exit."
+        }
+        Toggle { on: c.close_to_tray }, .ToggleCloseToTray,
+    )
+    v.row("theme", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        word(mut v, "label", "Theme", strong_font(), p.text)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        let chosen: u64 = match c.theme { .System => 0, .Light => 1, .Dark => 2 }
+        segments(mut v, p, "choice", ["System", "Light", "Dark"], [], chosen, 74.0, |i| {
+            .SetTheme { theme: if i == 0 { .System } else if i == 1 { .Light } else { .Dark } }
+        })
+    }
+    setting(
+        mut v, p, "motion", "Reduce motion", "Static poses instead of springs and pulses.", Toggle { on: c.reduce_motion }
+        .ToggleReduceMotion,
+    )
+    v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        say(mut v, "title", "About", title_font(), p.text)
+        v.row("version", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            word(mut v, "name", "Input Device Interceptor", body_font(), p.text)
+            pill(mut v, p, "number", "v$VERSION", true)
+        }
+        v.row("folder", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            word(mut v, "label", "Data folder", caption_font(), p.muted)
+            say(mut v, "path", s.data_folder, small_mono_font(), p.text)
+        }
+    }
+    let rule = v.style(ui.Style { bg: .Some(p.weak_line) })
+    v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+    v.row("buttons", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        button(mut v, p, "quit", "Quit", .Ghost, .None, !s.quitting, .Quit)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        button(mut v, p, "done", "Done", .Contrast, .None, true, .CloseSettings)
+    }
+}
+
+pub const VERSION: str = "0.1.0"

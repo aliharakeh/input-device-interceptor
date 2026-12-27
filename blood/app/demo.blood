@@ -1,0 +1,111 @@
+/// Made-up devices, events and rules for `--demo`: the window without any hardware.
+namespace idi.app
+
+priv fn ring() -> idi.core.Guid { idi.core.Guid { hi: 0x6fddc8a2afde11f0, lo: 0xb03a3800259ef006 } }
+priv fn headset() -> idi.core.Guid { idi.core.Guid { hi: 0x2a2a2b2b3c3c4d4d, lo: 0x5e5e6f6f7a7a8b8b } }
+priv fn board() -> idi.core.Guid { idi.core.Guid { hi: 0x1111222233334444, lo: 0x5555666677778888 } }
+
+/// One made-up input.
+priv struct Sample {
+    at: i64, device: u64, action: str, name: str, code: str, behavior: str, details: str = "", trigger: Option<str> = .None
+    moves: bool = false
+}
+
+priv fn Sample.event(x: Sample) -> idi.core.InputEvent {
+    idi.core.InputEvent {
+        time: idi.core.EventTime { unix_ms: 1_760_000_000_000 + x.at }, device: idi.core.DeviceId { raw: x.device }
+        action: x.action.clone(), name: x.name.clone(), code: x.code.clone(), behavior: x.behavior.clone()
+        details: x.details.clone(), is_applied: true, trigger_id: x.trigger.clone(), is_movement: x.moves, is_relative: x.moves
+    }
+}
+
+priv fn ring_rule(n: u64, trigger: str) -> idi.core.MappingRule {
+    idi.core.MappingRule {
+        id: idi.core.Guid { hi: 7, lo: n }, device_key: idi.core.device_key_bt(ring()), device_name: "Smart Ring"
+        trigger_id: trigger.clone()
+    }
+}
+
+/// A state full of plausible data, with the ring selected.
+pub fn State.demo() -> State {
+    let s = State { data_folder: "~/.config/InputDeviceInterceptor", record_movement: true, clock: 1 }
+    let system = idi.core.Host.current().text("Windows")
+    let list: [(u64, str, str, str, bool); 5] = [
+        (1u64, "Smart Ring", "Consumer Control (media keys)", "1EA7:0064", true)
+        (2, "Smart Ring", "Touch Screen", "1EA7:0064", true)
+        (3, "Smart Ring", "Mouse", "1EA7:0064", true)
+        (4, "ASUSTeK Computer Inc.", "Keyboard", "0B05:19B6", false)
+        (5, "2.4G Mouse", "Mouse", "1EA7:0066", false)
+    ]
+    for d in list {
+        let info = idi.core.DeviceInfo {
+            path: "demo-${d.0}", name: d.1.clone(), kind: d.2.clone(), vid_pid: .Some(d.3.clone()), is_bluetooth: d.4
+            container_id: if d.4 { .Some(ring()) } else { .None }
+        }
+        s.apply(.Device { id: idi.core.DeviceId { raw: d.0 }, info })
+    }
+    s.apply(.Bluetooth { devices: [
+        idi.core.BluetoothDevice { container_id: ring(), name: "Smart Ring", is_connected: true, transport: "Bluetooth LE" }
+        idi.core.BluetoothDevice { container_id: headset(), name: "Studio Headphones", is_connected: true, transport: "Bluetooth Classic" }
+        idi.core.BluetoothDevice { container_id: board(), name: "Keychron K3", transport: "Classic + LE" }
+    ] })
+    let _ = s.expanded.insert(ring())
+    s.select(.Bluetooth { container: ring() })
+    let mapped = "Mapped to Scroll down 3; $system default blocked (raises the volume)"
+    let swipe = "$system scrolls the window under the fake finger"
+    let samples = [
+        Sample { at: 0, device: 1, action: "Pressed", name: "Volume Up", code: "0x00E9", behavior: mapped, trigger: .Some("hid:000C:00E9") }
+        Sample {
+            at: 900, device: 2, action: "Swipe", name: "Swipe up", code: "↑ 142", behavior: swipe
+            details: "from 40,300 to 40,158", trigger: .Some("touch:up")
+        }
+        Sample {
+            at: 1500, device: 3, action: "Pressed", name: "Left button", code: "0x0001"
+            behavior: "Clicks what is under the pointer", trigger: .Some("mouse:0001")
+        }
+        Sample {
+            at: 2300, device: 1, action: "Pressed", name: "Play/Pause", code: "0x00CD", behavior: "Toggles media playback"
+            trigger: .Some("hid:000C:00CD")
+        }
+        Sample {
+            at: 3100, device: 2, action: "Tap", name: "Tap", code: "•", behavior: "$system clicks at the fake finger"
+            trigger: .Some("touch:tap")
+        }
+        Sample {
+            at: 3900, device: 3, action: "Scroll", name: "Mouse wheel up", code: "WHEEL +120"
+            behavior: "Scrolls what is under the pointer", details: "1 notch", trigger: .Some("wheel:up")
+        }
+        Sample {
+            at: 4400, device: 3, action: "Move", name: "Pointer move", code: "Δ +14, -6", behavior: "Moves the pointer"
+            details: "9 reports", moves: true
+        }
+    ]
+    for x in samples { s.apply(.Input { event: x.event() }) }
+    for i in 0..s.devices.len() { s.devices[i].pulse_until = 0 }
+
+    let first = ring_rule(1, "hid:000C:00E9")
+    first.block_default = true
+    first.scroll_amount = 3.0
+    let second = ring_rule(2, "touch:up")
+    second.operation = .Keyboard
+    second.modifiers = idi.core.Modifiers { ctrl: true, shift: true }
+    second.key_vk = 0x54
+    let third = ring_rule(3, "hid:000C:00CD")
+    third.operation = .ScrollUp
+    third.scroll_amount = 0.5
+    third.block_default = true
+    third.enabled = false
+    s.rules = [first, second, third]
+
+    s.touch = idi.platform.TouchSnapshot { ready: true, read_while_blocked: true }
+    s.audio = [idi.platform.AudioEndpoint {
+        container: headset(), name: "Headphones (Studio Headphones)", active: true, volume: .Some(0.62)
+    }]
+    let i = s.volumes.ensure(headset(), "Studio Headphones", 0.35)
+    s.volumes.devices[i].enabled = true
+    let _ = s.take_effects()
+    s
+}
+
+/// The device with a Sound tab.
+pub fn demo_headset() -> Selection { .Bluetooth { container: headset() } }

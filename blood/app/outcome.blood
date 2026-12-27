@@ -1,0 +1,62 @@
+/// What the signal card says about an input, read from the texts the input thread already rewrote.
+namespace idi.app
+
+@derive(Copy, Eq, Show)
+pub enum Result { Mapped, Blocked, DefaultRuns }
+
+@derive(Eq, Show)
+pub struct Outcome {
+    pub results: Vec<Result>
+    /// What the system does with it.
+    pub system: str
+    pub mapping: str
+}
+
+pub fn outcome(e: idi.core.InputEvent) -> Outcome {
+    if e.behavior.starts_with("Mapped to ") {
+        let rest = e.behavior["Mapped to ".len()..].clone()
+        let end = rest.find(";") ?? rest.len()
+        let mapping = rest[..end].trim().clone()
+        if rest.contains("default blocked") {
+            let inner = match (try rest.find("(")) { .Ok(i) => rest[i + 1..].trim().clone(), .Err(_) => "" }
+            let shown = if inner.ends_with(")") { inner[..inner.len() - 1].clone() } else { inner }
+            return Outcome {
+                results: [.Mapped, .Blocked], system: "Blocked — its default action doesn't run ($shown)", mapping
+            }
+        }
+        let inner = match (try rest.find(": ")) { .Ok(i) => rest[i + 2..].clone(), .Err(_) => "" }
+        return Outcome { results: [.Mapped, .DefaultRuns], system: "Still runs — $inner", mapping }
+    }
+    Outcome {
+        results: if e.is_applied { [.DefaultRuns] } else { [] }
+        system: if e.behavior.is_empty() { "${system_label()} does nothing" } else { e.behavior.clone() }
+        mapping: if e.trigger_id.is_some() { "Not mapped yet" } else { "Can't be mapped" }
+    }
+}
+
+/// The short text on the tile: a key's own name, an arrow for a direction, initials otherwise.
+pub fn tile_glyph(name: str) -> str {
+    let lower = std.text.lower(name.trim())
+    let words: Vec<str> = [w.clone() for w in lower.split(" ")]
+    let directed = false
+    for w in ["swipe", "drag", "scroll", "wheel"] { if lower.contains(w) { directed = true } }
+    if directed {
+        if words.contains("up") { return "↑" }
+        if words.contains("down") { return "↓" }
+        if words.contains("left") { return "←" }
+        if words.contains("right") { return "→" }
+    }
+    if lower.contains("tap") { return "•" }
+    let upper = std.text.upper(name.trim())
+    if upper.len() <= 3 { return upper }
+    // The first letter or digit of each word.
+    let out = ""
+    let start = true
+    for i in 0..upper.len() {
+        let b = upper.byte(i)
+        let part = (b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39) || b >= 0x80
+        if part && start && b < 0x80 && out.len() < 3 { out = "$out${upper[i..i + 1]}" }
+        start = !part
+    }
+    out
+}
