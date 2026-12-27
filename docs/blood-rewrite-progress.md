@@ -5,18 +5,18 @@ verified and how, and open issues.
 
 | Phase | State |
 |---|---|
-| 0, 1 Toolchain and scaffold | Done on Linux; **never linked on Windows** |
+| 0, 1 Toolchain and scaffold | Done; both build in GitHub Actions |
 | 2 Core | Done |
 | 3 to 7 Platform | Written for Linux and Windows; **not tried with real devices on either** |
-| 8 Window | Done on Linux; not yet seen on Windows |
+| 8 Window | Done on Linux; on Windows it opens and draws, not used yet |
 | 9 Switchover | Not started |
 
 ## Phase 0: toolchain and spike
 
 - Installed Blood 0.0.25 on Linux. A Windows build of the same version is published.
 - A `ui` window with a Win32 import (`GetTickCount`) passes `blood check` and generates Windows x86-64 code.
-- **Open:** nothing has been linked or run on Windows. Run `tools/Build-Blood.ps1` there, start
-  `blood/target/windows/InputDeviceInterceptor.exe`, and answer the questions listed under Phase 0 in the plan.
+- The Windows build links, and its window opens and draws, on GitHub's Windows Server 2025 machine. Still to do by hand on
+  Windows: use `blood/target/windows/InputDeviceInterceptor.exe` and answer the questions listed under Phase 0 in the plan.
 - Blood's packages have no tray icon support, so the tray will be our own Win32 code.
 
 ## Phase 1: scaffold
@@ -24,7 +24,8 @@ verified and how, and open issues.
 - `blood/` workspace with `idi.core` and `idi.app`, compiler version and dependencies pinned.
 - `idi.app` opens one window showing a key description from the core and a dark theme switch. It is the program for the
   Phase 0 gate, not the start of the real UI. It has the app's icon and version info.
-- `tools/Build-Blood.ps1` checks, tests and builds into `blood/target/`. **Not run yet** (it needs Windows).
+- `tools/Build-Blood.ps1` checks, tests and builds into `blood/target/windows/`. It puts
+  `vcruntime140.dll` beside the program, which Blood links and Windows lacks.
 
 ## Phase 2: core
 
@@ -67,8 +68,8 @@ sign-in entry. The whole app generates Windows code.
 **Not verified:**
 
 - Real devices on Linux. The build machine has no `/dev/input` or `/dev/uinput`.
-- Anything on Windows itself: linking with the Microsoft tools, HID reports, Bluetooth (Wine lacks the calls), volumes with
-  an audio device, and HidHide.
+- Real devices on Windows: HID reports, Bluetooth (Wine lacks the calls), volumes with
+  an audio device, and HidHide. The shim's own test and all 130 tests pass there.
 
 Different from the Rust app:
 
