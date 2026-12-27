@@ -369,7 +369,7 @@ static void add_tray(HWND window) {
     HICON icon = NULL;
     if (GetModuleFileNameW(NULL, exe, MAX_PATH * 2)) ExtractIconExW(exe, 0, NULL, &icon, 1);
     n.hIcon = icon ? icon : LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
-    wcscpy(n.szTip, L"Input Device Interceptor");
+    lstrcpynW(n.szTip, L"Input Device Interceptor", ARRAYSIZE(n.szTip));
     if (Shell_NotifyIconW(NIM_ADD, &n)) {
         n.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &n);

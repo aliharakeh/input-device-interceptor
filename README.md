@@ -88,17 +88,19 @@ Checks (from `rust/`): `cargo fmt --check`, `cargo clippy --all-targets -- -D wa
 A rewrite in [Blood](https://github.com/anomalyco/blood) runs on Linux too. It has not been tried with many devices yet;
 [`docs/blood-rewrite-progress.md`](docs/blood-rewrite-progress.md) says what is verified.
 
-To build it on Debian or Ubuntu, install Blood 0.0.25, unpack
-[wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases) somewhere, and run:
+To build it on Debian or Ubuntu, install Blood 0.0.25, download
+`wgpu-linux-x86_64-release.zip` of [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases), and run:
 
 ```sh
 sudo apt install clang-19 lld-19 libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
     libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev
-WGPU_NATIVE=/path/to/wgpu-native tools/build-blood.sh
+sudo unzip wgpu-linux-x86_64-release.zip 'include/*' 'lib/*' -d /usr/local
+tools/build-blood.sh
 ```
 
-The result is the folder `blood/target/linux/`. It needs a Vulkan driver, and a distribution at least as new as the one it
-was built on. Try it without touching any device: `blood/target/linux/input-device-interceptor --demo`.
+The result is the folder `blood/target/linux/`. Or take it from a run of the
+["Blood builds" workflow](.github/workflows/blood.yml), under Artifacts. It needs a Vulkan driver,
+and a distribution at least as new as the one it was built on. Try it without touching any device: `blood/target/linux/input-device-interceptor --demo`.
 
 ### Access to input devices
 

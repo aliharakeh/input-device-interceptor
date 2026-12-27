@@ -67,11 +67,10 @@ jobs:
             blood.tar.gz "$BLOOD_LINUX_SHA256"
           fetch "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU_VERSION/wgpu-linux-x86_64-release.zip" \
             wgpu.zip "$WGPU_SHA256"
-          mkdir blood wgpu
+          mkdir blood
           tar -xzf blood.tar.gz -C blood
-          unzip -q wgpu.zip -d wgpu
+          sudo unzip -q wgpu.zip 'include/*' 'lib/*' -d /usr/local
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-          echo "WGPU_NATIVE=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
 
       - name: Check, test and build
         run: tools/build-blood.sh
@@ -92,6 +91,9 @@ jobs:
               import -window root "$2"
               kill -0 "$pid" || { echo "::error::The app ended by itself."; exit 1; }
               kill "$pid"
+              colors=$(identify -format %k "$2")
+              echo "The picture has $colors colors."
+              [ "$colors" -ge 50 ] || { echo "::error::The window is empty."; exit 1; }
               exit 0
             fi
             kill -0 "$pid" || { echo "::error::The app ended before its window opened."; exit 1; }
@@ -188,14 +190,29 @@ jobs:
           }
           if ($app.MainWindowHandle -eq 0) { $app.Kill(); throw 'No window opened.' }
           Start-Sleep 5
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $size = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $picture = [Drawing.Bitmap]::new($size.Width, $size.Height)
-          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $size.Size)
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -Namespace Win -Name Api -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, int[] rect);'
+          $r = [int[]]::new(4)
+          $null = [Win.Api]::GetWindowRect($app.MainWindowHandle, $r)
+          Write-Host "The window is at $r."
+          $picture = [Drawing.Bitmap]::new($r[2] - $r[0], $r[3] - $r[1])
+          [Drawing.Graphics]::FromImage($picture).CopyFromScreen($r[0], $r[1], 0, 0, $picture.Size)
           $picture.Save("$env:RUNNER_TEMP\windows.png")
+          $colors = [Collections.Generic.HashSet[int]]::new()
+          for ($y = 40; $y -lt $picture.Height - 10; $y += 3) {
+            for ($x = 10; $x -lt $picture.Width - 10; $x += 3) { $null = $colors.Add($picture.GetPixel($x, $y).ToArgb()) }
+          }
+          Write-Host "The picture has $($colors.Count) colors."
           $app.Refresh()
           if ($app.HasExited) { throw "The app ended by itself with code $($app.ExitCode)." }
           $app.Kill()
+          if ($colors.Count -lt 50) { throw 'The window is empty.' }
+
+      - name: Check that the program needs nothing installed
+        run: |
+          $needs = dumpbin /nologo /dependents blood/target/InputDeviceInterceptor.exe | Select-String '^\s+\S+\.dll$'
+          $needs
+          if ($needs -match 'vcruntime|msvcp|ucrtbased') { throw 'It needs the Visual C++ runtime.' }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
