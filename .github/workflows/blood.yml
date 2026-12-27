@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -73,12 +73,12 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           echo "WGPU_NATIVE=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
 
+      - name: Check, test and build
+        run: tools/build-blood.sh
+
       - name: Lint
         working-directory: blood
         run: blood lint
-
-      - name: Check, test and build
-        run: tools/build-blood.sh
 
       - name: Start the app
         run: |
@@ -110,13 +110,13 @@ jobs:
           tar -czf "$RUNNER_TEMP/input-device-interceptor-linux-x86_64.tar.gz" -C blood/target \
             --transform 's,^linux,input-device-interceptor,' linux
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: input-device-interceptor-linux-x86_64
           path: ${{ runner.temp }}/input-device-interceptor-linux-x86_64.tar.gz
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: screenshot-linux
@@ -135,7 +135,7 @@ jobs:
       - name: Keep line endings
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -197,13 +197,13 @@ jobs:
           if ($app.HasExited) { throw "The app ended by itself with code $($app.ExitCode)." }
           $app.Kill()
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: input-device-interceptor-windows-x86_64
           path: blood/target/InputDeviceInterceptor.exe
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: screenshot-windows

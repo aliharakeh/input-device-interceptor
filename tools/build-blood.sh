@@ -31,6 +31,7 @@ EOF
 chmod +x "$wrapper"
 
 cd "$root/blood"
+blood pkg fetch
 if [ "${1:-}" != "--no-checks" ]; then
     blood check
     blood test
