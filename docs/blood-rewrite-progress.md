@@ -65,6 +65,12 @@ all parsers run against fakes. The shim compiles without warnings with GCC and C
 back, letting other keys and our own pass, releases, a stalled app, tray click, sign-out and its cancelling, the
 sign-in entry. The whole app generates Windows code.
 
+**Verified in Wine 9** with the whole Windows program, linked on Linux with Microsoft's SDK libraries: it lists Wine's
+keyboard and mouse, shows their input, blocks a mapped key in another program and scrolls or sends a shortcut instead,
+types normally with mappings off, hides on close, returns on a second start, adds and removes the sign-in entry, quits,
+and loads its mappings again. Two calls Wine lacks were replaced for this (interface properties and local time), and it
+needs vkd3d-proton and DXVK to draw.
+
 **Not verified:**
 
 - Real devices on Linux. The build machine has no `/dev/input` or `/dev/uinput`.
