@@ -1,4 +1,4 @@
-/// The two background threads. Each owns its state, takes commands from one channel and answers into another, and ends
+/// The two background threads of each OS. Each owns its state, takes commands from one channel and answers into another, and ends
 /// at `Stop`.
 namespace idi.platform
 
@@ -64,6 +64,133 @@ pub fn run_system(
         if next is .Err(.Closed) { return }
     }
 }
+
+/// How often the engine looks for devices that came or went without a notice.
+priv const RESCAN_MS: u64 = 5000
+
+/// The Windows input thread. What needs the user's approval goes to `run_windows_system` as jobs.
+pub fn run_windows_input(
+    move o: InputOptions,
+    commands: std.sync.Receiver<InputCommand>,
+    jobs: std.sync.Sink<TouchJob>,
+    news: std.sync.Receiver<TouchNews>,
+    updates: std.sync.Sink<Update>,
+) needs { WinInput, idi.core.HidParser, std.sys.Clock } {
+    let engine = WinEngine.new(o.rules.clone(), o.mappings_enabled)
+    let first: Vec<Update> = []
+    engine.start(mut first)
+    send(updates, first)
+    let next_scan = now_ms() + RESCAN_MS
+    let running = true
+    while running {
+        let out: Vec<Update> = []
+        loop {
+            let next = commands.try_recv()
+            if next is .Ok(c) { route(mut engine, c.clone(), jobs); continue }
+            // The window is gone without a proper end.
+            if next is .Err(.Closed) { running = false }
+            break
+        }
+        while news.try_recv() is .Ok(n) {
+            match n.clone() {
+                .Reading { device } => engine.add_direct(device, mut out)
+                .NotReading { id, path } => engine.remove_direct(id, path, mut out)
+                .Restored { ok: _, session_ending: true } => WinInput.session_done()
+                .Restored { ok, session_ending: false } => if ok { running = false } else { out.push(.Stopped { restored: false }) }
+            }
+        }
+        let records: Vec<WinRecord> = []
+        WinInput.drain(mut records)
+        for r in records {
+            if r is .Shell { request } {
+                match request {
+                    .Show => out.push(.ShowWindow)
+                    .ToggleMappings => out.push(.MappingsToggled)
+                    .Quit => out.push(.QuitRequested)
+                    .SessionEnding => give(jobs, .Restore { session_ending: true })
+                    .SessionKept => give(jobs, .Resume)
+                }
+            }
+        }
+        engine.turn(records, now_ms(), now(), mut out)
+        if now_ms() >= next_scan {
+            next_scan = now_ms() + RESCAN_MS
+            engine.rescan(mut out)
+        }
+        send(updates, out)
+        if running { WinInput.wait(engine.sleep_ms(COMMAND_POLL_MS)) }
+    }
+    engine.stop(now_ms())
+    send(updates, [.Stopped { restored: true }])
+}
+
+/// Applies a command, or hands it on when it is about touch.
+priv fn route(mut engine: WinEngine, move c: InputCommand, jobs: std.sync.Sink<TouchJob>) needs { WinInput } {
+    match move c {
+        .SetRules { rules } => engine.set_rules(rules)
+        .SetMappingsEnabled { on } => engine.set_enabled(on)
+        .ReportMovement { on } => engine.set_report_movement(on)
+        .Connected { containers } => give(jobs, .Connected { containers })
+        .SetReadWhileBlocked { on } => give(jobs, .SetReading { on })
+        .AllowTouch { device_key } => give(jobs, .Allow { device_key })
+        .BlockTouch { device_key, device_name, container } => {
+            let paths = engine.touch_paths(container)
+            give(jobs, .Block { device_key, device_name, container, paths })
+        }
+        .Stop => give(jobs, .Restore { session_ending: false })
+    }
+}
+
+priv const JOB_POLL_NS: u64 = 100_000_000
+
+/// The Windows thread for Bluetooth, audio and touch blocking.
+pub fn run_windows_system(
+    move o: InputOptions,
+    commands: std.sync.Receiver<SystemCommand>,
+    jobs: std.sync.Receiver<TouchJob>,
+    news: std.sync.Sink<TouchNews>,
+    updates: std.sync.Sink<Update>,
+) needs { Radio, AudioOutputs, TouchTools, WinReaders, idi.core.TouchDriver, std.sys.Clock, std.sys.Fs } {
+    let worker = SystemWorker.new()
+    let touch = TouchWorker.new(o.store.clone(), o.touch.clone())
+    let running = true
+    while running {
+        let out: Vec<Update> = []
+        worker.turn(now_ms(), mut out)
+        touch.report(mut out)
+        send(updates, out)
+        let job = jobs.recv_timeout(JOB_POLL_NS)
+        while job is .Ok(j) {
+            run_job(mut touch, j, news, updates)
+            job = jobs.recv_timeout(0)
+        }
+        loop {
+            match commands.try_recv() {
+                .Ok(.Stop) | .Err(.Closed) => { running = false; break }
+                .Ok(c) => worker.command(c, now_ms())
+                .Err(_) => break
+            }
+        }
+    }
+    // The input thread has ended by now; it may have left the order to give touch back.
+    while jobs.try_recv() is .Ok(j) { run_job(mut touch, j, news, updates) }
+    touch.close()
+}
+
+priv fn run_job(mut w: TouchWorker, job: TouchJob, news: std.sync.Sink<TouchNews>, updates: std.sync.Sink<Update>) needs {
+    TouchTools, WinReaders, idi.core.TouchDriver, std.sys.Fs
+} {
+    let doing = w.begin(job)
+    let shown: Vec<Update> = []
+    w.report(mut shown)
+    send(updates, shown)
+    if !doing { return }
+    let said: Vec<TouchNews> = []
+    w.run(job.clone(), mut said)
+    for n in said { let _ = news.try_send(n.clone()) }
+}
+
+priv fn give(jobs: std.sync.Sink<TouchJob>, move j: TouchJob) { let _ = jobs.try_send(j) }
 
 priv fn send(updates: std.sync.Sink<Update>, move out: Vec<Update>) {
     // Nobody listens any more once the window is gone.

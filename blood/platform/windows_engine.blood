@@ -1,0 +1,282 @@
+/// The Windows input engine. Raw Input says which device sent what but can't stop it; the keyboard hook can stop a key
+/// but not tell its device. So the shim holds back every key that a rule may block, and `KeyBlocker` decides here, once
+/// Raw Input has named the device, whether it stays stopped or is sent again.
+namespace idi.platform
+
+pub const SUBSCRIPTION_NAMES: [str; 8] = [
+    "Mouse", "Keyboard", "Joystick", "Gamepad", "System control", "Telephony", "Consumer / media keys", "Digitizers (touch, pen)"
+]
+
+pub const NO_WINDOWS_INPUT: str = "The app can't read input: Windows refused its input window. Restart the app."
+pub const NO_HOOK: str = "Keys can't be blocked: Windows refused the keyboard hook. Mappings still run, on top of the default."
+pub const SEND_REFUSED: str = "Windows refused input this app sent. That happens while a program that runs as administrator is in front."
+
+/// Virtual keys that need the extended flag.
+priv fn is_extended(vk: u16) -> bool {
+    (vk >= 0x21 && vk <= 0x28) || (vk >= 0x2C && vk <= 0x2E) || (vk >= 0x5B && vk <= 0x5D) || vk == 0xA3
+        || (vk >= 0xA5 && vk <= 0xB7)
+}
+
+/// A hidden channel the app reads itself.
+@derive(Eq, Show)
+pub struct DirectDevice {
+    pub id: u64
+    pub path: str
+    pub name: str
+    pub container: Option<idi.core.Guid> = .None
+}
+
+pub struct WinEngine {
+    priv decoder: idi.core.Decoder = idi.core.Decoder.new()
+    priv mapping: idi.core.MappingEngine
+    priv blocker: idi.core.KeyBlocker = idi.core.KeyBlocker.new()
+    /// Hidden channels whose reader has no report descriptor yet.
+    priv waiting: Vec<DirectDevice> = []
+    priv report_movement: bool = false
+    priv hook_works: bool = true
+    priv send_problem: bool = false
+    priv held_back: Vec<u16> = []
+}
+
+pub fn WinEngine.new(move rules: Vec<idi.core.MappingRule>, enabled: bool) -> WinEngine {
+    let mapping = idi.core.MappingEngine.new(rules)
+    mapping.set_enabled(enabled)
+    WinEngine { mapping }
+}
+
+/// Starts input and says what doesn't work.
+pub fn WinEngine.start(mut e: WinEngine, mut out: Vec<Update>) needs { WinInput } {
+    let s = WinInput.start()
+    e.hook_works = !s.no_hook
+    if s.no_input {
+        out.push(.Problem { source: .Reading, text: .Some(NO_WINDOWS_INPUT) })
+    } else if s.refused != 0 {
+        let names: Vec<str> = []
+        for i in 0..SUBSCRIPTION_NAMES.len() { if (s.refused >> i.to_u32()) & 1 != 0 { names.push(SUBSCRIPTION_NAMES[i].clone()) } }
+        out.push(.Problem { source: .Reading, text: .Some("Windows refused to report: ${std.text.join(names, ", ")}.") })
+    }
+    if s.no_hook { out.push(.Problem { source: .Sending, text: .Some(NO_HOOK) }) }
+    WinInput.show_mappings(e.mapping.is_enabled())
+    e.update_held_back()
+    for id in WinInput.devices() { e.add_device(id, mut out) }
+}
+
+/// Stops input. Keys still held back are sent, so none is lost or stuck.
+pub fn WinEngine.stop(mut e: WinEngine, now_ms: u64) needs { WinInput } {
+    WinInput.hold_back([])
+    WinInput.stop()
+    let rest: Vec<WinRecord> = []
+    WinInput.drain(mut rest)
+    for r in rest { if r is .Hook { key } { e.on_hook(key, now_ms) } }
+    // Later than any time limit.
+    e.replay(e.blocker.expire(now_ms + 1_000_000))
+}
+
+pub fn WinEngine.set_rules(mut e: WinEngine, move rules: Vec<idi.core.MappingRule>) needs { WinInput } {
+    e.mapping.set_rules(rules)
+    e.update_held_back()
+}
+
+pub fn WinEngine.set_enabled(mut e: WinEngine, on: bool) needs { WinInput } {
+    e.mapping.set_enabled(on)
+    WinInput.show_mappings(on)
+    e.update_held_back()
+}
+
+pub fn WinEngine.set_report_movement(mut e: WinEngine, on: bool) { e.report_movement = on }
+
+/// How long the thread may sleep: held-back keys must not wait longer than their time limit.
+pub fn WinEngine.sleep_ms(e: WinEngine, usual: i32) -> i32 {
+    if e.blocker.has_pending() { idi.core.EXPIRE_INTERVAL_MS.to_i32() } else { usual }
+}
+
+/// The touch collections of a device that the system can see.
+pub fn WinEngine.touch_paths(e: WinEngine, container: idi.core.Guid) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in e.decoder.device_ids() {
+        if is_direct(id.raw) { continue }
+        if e.decoder.device(id) is .Some(d) {
+            if d.container_id == .Some(container) && is_touch_kind(d.kind) && !e.decoder.is_direct_path(d.path) {
+                out.push(d.path.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Looks for devices that came or went without a notice.
+pub fn WinEngine.rescan(mut e: WinEngine, mut out: Vec<Update>) needs { WinInput } {
+    let now = WinInput.devices()
+    for id in now { if !e.decoder.contains(idi.core.DeviceId { raw: id }) { e.add_device(id, mut out) } }
+    for id in e.decoder.device_ids() {
+        if !id.is_injected() && !is_direct(id.raw) && !now.contains(id.raw) { e.remove_device(id.raw, mut out) }
+    }
+}
+
+/// Handles what the shim reported.
+pub fn WinEngine.turn(mut e: WinEngine, move records: Vec<WinRecord>, now_ms: u64, now: idi.core.EventTime, mut out: Vec<Update>) needs {
+    WinInput, idi.core.HidParser
+} {
+    for r in move records {
+        match move r {
+            .Hook { key } => e.on_hook(key, now_ms)
+            .Key { device, data } => {
+                let id = e.known(device, mut out)
+                let d = idi.core.DecodeOutput {}
+                e.decoder.keyboard(id, now, data, mut d)
+                e.process(d, now_ms, mut out)
+            }
+            .Mouse { device, data } => {
+                let id = e.known(device, mut out)
+                let d = idi.core.DecodeOutput {}
+                e.decoder.mouse(id, now, data, mut d)
+                e.process(d, now_ms, mut out)
+            }
+            .Reports { device, size, bytes } => {
+                let id = if is_direct(device) { idi.core.DeviceId { raw: device } } else { e.known(device, mut out) }
+                if e.decoder.device(id) is .Some(info) { if !is_direct(device) && e.decoder.is_direct_path(info.path) { continue } }
+                let at: u64 = 0
+                while size > 0 && at + size <= bytes.len() {
+                    let d = idi.core.DecodeOutput {}
+                    e.decoder.hid_report(id, now, bytes[at..at + size], mut d)
+                    e.process(d, now_ms, mut out)
+                    at += size
+                }
+            }
+            .Arrived { device } => if !e.decoder.contains(idi.core.DeviceId { raw: device }) { e.add_device(device, mut out) }
+            .Removed { device } => e.remove_device(device, mut out)
+            .Opened { device } => e.attach(device, mut out)
+            // The thread's own: they need the touch worker.
+            .Shell { request: _ } => {}
+        }
+    }
+    if e.blocker.has_pending() { e.replay(e.blocker.expire(now_ms)) }
+}
+
+/// A reader was started for a hidden channel.
+pub fn WinEngine.add_direct(mut e: WinEngine, move d: DirectDevice, mut out: Vec<Update>) needs { WinInput } {
+    let id = d.id
+    e.decoder.set_direct_path(d.path)
+    e.waiting.push(d)
+    e.attach(id, mut out)
+}
+
+pub fn WinEngine.remove_direct(mut e: WinEngine, id: u64, path: str, mut out: Vec<Update>) needs { WinInput } {
+    e.waiting.retain { d => d.id != id }
+    e.decoder.clear_direct_path(path)
+    e.remove_device(id, mut out)
+}
+
+priv fn is_direct(id: u64) -> bool { id >> 63 == 1 }
+
+/// Adds a hidden channel once both its description and its report descriptor are there, whichever comes first.
+priv fn WinEngine.attach(mut e: WinEngine, id: u64, mut out: Vec<Update>) needs { WinInput } {
+    let .Some(i) = e.waiting.find_index({ d => d.id == id }) else { return }
+    let .Some(layout) = WinInput.layout(id) else { return }
+    let d = e.waiting[i].clone()
+    e.waiting.retain { w => w.id != id }
+    let info = idi.core.DeviceInfo.direct(d.path, d.name, d.container, layout.usage_page, layout.usage)
+    let device = idi.core.DeviceId { raw: id }
+    e.decoder.add_device(device, info.clone(), .Some(layout))
+    out.push(.Device { id: device, info })
+}
+
+priv fn WinEngine.known(mut e: WinEngine, device: u64, mut out: Vec<Update>) -> idi.core.DeviceId needs { WinInput } {
+    let id = idi.core.DeviceId { raw: device }
+    if !e.decoder.contains(id) { e.add_device(device, mut out) }
+    id
+}
+
+priv fn WinEngine.add_device(mut e: WinEngine, device: u64, mut out: Vec<Update>) needs { WinInput } {
+    if device == 0 { return }
+    let .Some(d) = WinInput.describe(device) else { return }
+    let layout: Option<idi.core.HidLayout> = if d.kind == .Hid { WinInput.layout(device) } else { .None }
+    let info = win_device_info(d)
+    let id = idi.core.DeviceId { raw: device }
+    e.decoder.add_device(id, info.clone(), layout)
+    out.push(.Device { id, info })
+}
+
+/// Names a device like Windows' own dialogs do, or after what its path says.
+pub fn win_device_info(d: WinDevice) -> idi.core.DeviceInfo {
+    let is_bluetooth = idi.core.naming.is_bluetooth_path(d.path)
+    let vid_pid: Option<str> = if d.kind == .Hid { .Some(idi.core.naming.vid_pid_text(d.vendor, d.product)) } else { idi.core.naming.vid_pid_from_path(d.path) }
+    idi.core.DeviceInfo {
+        path: d.path.clone()
+        name: d.product_name.clone() ?? idi.core.naming.fallback_name(d.path, is_bluetooth, vid_pid)
+        name_is_fallback: d.product_name.is_none()
+        manufacturer: d.manufacturer.clone()
+        kind: match d.kind { .Mouse => "Mouse", .Keyboard => "Keyboard", .Hid => idi.core.tables.collection_name(d.usage_page, d.usage) }
+        vid_pid, is_bluetooth
+        container_id: d.container
+    }
+}
+
+priv fn WinEngine.remove_device(mut e: WinEngine, device: u64, mut out: Vec<Update>) needs { WinInput } {
+    let id = idi.core.DeviceId { raw: device }
+    if device == 0 || !e.decoder.contains(id) { return }
+    e.decoder.remove_device(id)
+    // A reader owns the descriptor of its channel.
+    if !is_direct(device) { WinInput.forget(device) }
+    out.push(.DeviceGone { id })
+}
+
+priv fn WinEngine.on_hook(mut e: WinEngine, key: idi.core.HookKey, now_ms: u64) needs { WinInput } {
+    // The shim has stopped the key already, so letting it pass means sending it again.
+    if e.blocker.on_hook_key(e.mapping, key, now_ms) == .Pass {
+        e.replay([idi.core.Replay { vk: key.vk, scan: key.scan, up: !key.down, extended: key.extended }])
+    }
+}
+
+priv fn WinEngine.replay(_e: WinEngine, keys: Vec<idi.core.Replay>) needs { WinInput } {
+    for k in keys { let _ = WinInput.send_keys([SentKey { vk: k.vk, up: k.up, extended: k.extended, scan: .Some(k.scan) }]) }
+}
+
+priv fn WinEngine.process(mut e: WinEngine, move d: idi.core.DecodeOutput, now_ms: u64, mut out: Vec<Update>) needs { WinInput } {
+    // Raw keys first: they decide the keys that are held back.
+    for k in d.raw_keys {
+        let .Some(info) = e.decoder.device(k.device) else { continue }
+        if e.blocker.note_raw(e.mapping, info, k.vk, k.down, now_ms) is .Some(r) { e.replay([r]) }
+    }
+    for ev in d.events {
+        if ev.is_movement && !e.report_movement { continue }
+        let event = ev.clone()
+        if event.trigger_id.is_some() && !event.device.is_injected() {
+            if e.decoder.device(event.device) is .Some(info) {
+                let fired = e.mapping.matching(event, info)
+                if !fired.is_empty() {
+                    for r in fired { if r.action() is .Some(a) { e.perform(a, mut out) } }
+                    let shown = fired.clone()
+                    // Without the hook the default still runs, so don't claim otherwise.
+                    if !e.hook_works { for i in 0..shown.len() { shown[i].block_default = false } }
+                    event.apply_fired(shown)
+                }
+            }
+        }
+        push_event(mut out, event)
+    }
+}
+
+priv fn WinEngine.perform(mut e: WinEngine, action: idi.core.Action, mut out: Vec<Update>) needs { WinInput } {
+    let sent = match action {
+        .Scroll { notches } => {
+            let units = wheel_units(notches)
+            units == 0 || WinInput.send_wheel(units)
+        }
+        .KeyCombo { modifiers, vk } => WinInput.send_keys(
+            [SentKey { vk: k.vk, up: k.up, extended: is_extended(k.vk) } for k in combo_keys(modifiers, vk)]
+        )
+    }
+    if sent == !e.send_problem || !e.hook_works { return }
+    e.send_problem = !sent
+    out.push(.Problem { source: .Sending, text: if sent { .None } else { .Some(SEND_REFUSED) } })
+}
+
+/// Tells the hook which keys to hold back: those some rule blocks.
+priv fn WinEngine.update_held_back(mut e: WinEngine) needs { WinInput } {
+    let vks: Vec<u16> = []
+    if e.mapping.is_enabled() && e.hook_works { for vk in 1..256u16 { if e.mapping.is_candidate(vk) { vks.push(vk) } } }
+    if vks == e.held_back { return }
+    e.held_back = vks.clone()
+    WinInput.hold_back(vks)
+}

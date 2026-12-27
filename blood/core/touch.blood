@@ -26,7 +26,7 @@ pub struct TouchBlockState {
 }
 
 /// Changes the HidHide driver state. Calls are synchronous, so the platform runs the session on a worker.
-pub service TouchDriver {
+pub shareable service TouchDriver {
     /// Hides these device instances, and turns global hiding on when `enable_cloak`. True on success.
     fn hide(instance_ids: Vec<str>, enable_cloak: bool) -> bool;
     /// Unhides these device instances, and turns global hiding off when `disable_cloak`. True on success.

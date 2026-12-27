@@ -1,0 +1,348 @@
+/// What `win/idi.c` exports, and the services over it. The engine and the touch worker only see the services, so they
+/// are tested with fakes on any machine.
+namespace idi.platform
+
+@derive(Copy, Eq, Show)
+pub enum ShellRequest { Show, ToggleMappings, Quit, SessionEnding, SessionKept }
+
+/// One thing that happened, in the order Windows told the shim.
+@derive(Eq, Show)
+pub enum WinRecord {
+    Key { device: u64, data: idi.core.KeyboardData }
+    Mouse { device: u64, data: idi.core.MouseData }
+    /// Input reports of `size` bytes each.
+    Reports { device: u64, size: u64, bytes: Vec<u8> }
+    /// The hook held this key back.
+    Hook { key: idi.core.HookKey }
+    Arrived { device: u64 }
+    Removed { device: u64 }
+    /// The reader of a hidden channel has its report descriptor.
+    Opened { device: u64 }
+    Shell { request: ShellRequest }
+}
+
+/// What Windows knows about a Raw Input device.
+@derive(Eq, Show)
+pub struct WinDevice {
+    pub path: str = ""
+    pub kind: WinDeviceKind = .Mouse
+    pub vendor: u32 = 0
+    pub product: u32 = 0
+    pub usage_page: u16 = 0
+    pub usage: u16 = 0
+    pub product_name: Option<str> = .None
+    pub manufacturer: Option<str> = .None
+    pub container: Option<idi.core.Guid> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum WinDeviceKind { Mouse, Keyboard, Hid }
+
+/// A key to send. Without a scan code Windows' own table gives it.
+@derive(Copy, Eq, Show)
+pub struct SentKey { pub vk: u16, pub up: bool, pub extended: bool, pub scan: Option<u16> = .None }
+
+/// What did not start.
+@derive(Copy, Eq, Show)
+pub struct WinStart {
+    pub no_input: bool = false
+    pub no_hook: bool = false
+    /// Bit `n` for a refused entry `n` of `SUBSCRIPTION_NAMES`.
+    pub refused: u32 = 0
+}
+
+/// Raw Input, the keyboard hook, sending input, and the tray.
+pub shareable service WinInput {
+    fn start() -> WinStart;
+    fn stop();
+    /// Sleeps until something is waiting or the time is over.
+    fn wait(timeout_ms: i32);
+    fn drain(mut out: Vec<WinRecord>);
+    /// The virtual keys the hook holds back from now on.
+    fn hold_back(vks: Vec<u16>);
+    fn devices() -> Vec<u64>;
+    fn describe(device: u64) -> Option<WinDevice>;
+    /// How a HID device's reports are laid out; also makes it known to `HidParser`.
+    fn layout(device: u64) -> Option<idi.core.HidLayout>;
+    fn forget(device: u64);
+    fn send_keys(keys: Vec<SentKey>) -> bool;
+    fn send_wheel(units: i32) -> bool;
+    /// The check mark of the tray menu.
+    fn show_mappings(on: bool);
+    /// Lets the sign-out go on.
+    fn session_done();
+}
+
+/// Reading touch channels that HidHide hides from everyone else.
+pub shareable service WinReaders {
+    /// The device id its reports carry.
+    fn open(path: str) -> Option<u64>;
+    fn status(device: u64) -> ReaderStatus;
+    fn close(device: u64);
+    /// The PnP instance of an interface path.
+    fn instance_id(path: str) -> str;
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReaderStatus {
+    Starting
+    Reading
+    NoDescriptor
+    CantOpen { error: u32 }
+    Failed { error: u32 }
+}
+
+pub shareable extern service WinShim {
+    @target(os: "windows")
+    fn start() -> i32 = "idi_start";
+    @target(os: "windows")
+    fn stop() = "idi_stop";
+    @target(os: "windows")
+    fn wait(timeout_ms: i32) = "idi_wait";
+    @target(os: "windows")
+    fn drain(mut out: [u8]) -> i32 = "idi_drain";
+    @target(os: "windows")
+    fn set_candidates(bits: [u8]) = "idi_set_candidates";
+    @target(os: "windows")
+    fn devices(mut out: [u64]) -> i32 = "idi_devices";
+    @target(os: "windows")
+    fn device_info(device: u64, mut out: [u32]) -> i32 = "idi_device_info";
+    @target(os: "windows")
+    fn device_path(device: u64, mut out: [u8]) -> i32 = "idi_device_path";
+    @target(os: "windows")
+    fn device_forget(device: u64) = "idi_device_forget";
+    @target(os: "windows")
+    fn hid_string(path: [u8], which: i32, mut out: [u8]) -> i32 = "idi_hid_string";
+    @target(os: "windows")
+    fn hid_layout(device: u64, mut out: [i32]) -> i32 = "idi_hid_layout";
+    @target(os: "windows")
+    fn hid_usages(device: u64, report: [u8], max: u32, mut out: [u32]) -> i32 = "idi_hid_usages";
+    @target(os: "windows")
+    fn hid_value(device: u64, page: u32, link: u32, usage: u32, report: [u8], mut value: u32) -> i32 = "idi_hid_value";
+    @target(os: "windows")
+    fn send_keys(keys: [u32]) -> i32 = "idi_send_keys";
+    @target(os: "windows")
+    fn send_wheel(units: i32) -> i32 = "idi_send_wheel";
+    @target(os: "windows")
+    fn tray_mappings(on: i32) = "idi_tray_mappings";
+    @target(os: "windows")
+    fn session_done() = "idi_session_done";
+    @target(os: "windows")
+    fn reader_start(path: [u8]) -> u64 = "idi_reader_start";
+    @target(os: "windows")
+    fn reader_status(device: u64) -> u64 = "idi_reader_status";
+    @target(os: "windows")
+    fn reader_stop(device: u64) = "idi_reader_stop";
+    @target(os: "windows")
+    fn interface_instance(path: [u8], mut out: [u8]) -> i32 = "idi_interface_instance";
+    @target(os: "windows")
+    fn interface_container(path: [u8], mut out: [u8]) -> i32 = "idi_interface_container";
+    @target(os: "windows")
+    fn bluetooth(mut out: [u8]) -> i32 = "idi_bluetooth";
+    @target(os: "windows")
+    fn audio(mut out: [u8]) -> i32 = "idi_audio";
+    @target(os: "windows")
+    fn audio_set(id: [u8], percent: i32) -> i32 = "idi_audio_set";
+    @target(os: "windows")
+    fn run_elevated(file: [u8], arguments: [u8]) -> i32 = "idi_run_elevated";
+    @target(os: "windows")
+    fn open_url(url: [u8]) -> i32 = "idi_open_url";
+    @target(os: "windows")
+    fn run_entry_exists(name: [u8]) -> i32 = "idi_run_entry_exists";
+    @target(os: "windows")
+    fn run_entry_set(name: [u8], command: [u8]) -> i32 = "idi_run_entry_set";
+    @target(os: "windows")
+    fn program_files(mut out: [u8]) -> i32 = "idi_program_files";
+    @target(os: "windows")
+    fn prefers_dark() -> i32 = "idi_prefers_dark";
+}
+
+/// The `Record` head in `win/idi.c`.
+priv const HEAD_BYTES: u64 = 32
+
+/// Splits what `idi_drain` gave into records.
+pub fn parse_records(bytes: [u8], mut out: Vec<WinRecord>) {
+    let at: u64 = 0
+    while at + HEAD_BYTES <= bytes.len() {
+        let len = std.bytes.load_u32_le(bytes, at + 28).to_u64()
+        let start = at + HEAD_BYTES
+        if start + len > bytes.len() { return }
+        if parse_record(bytes[at..start], bytes[start..start + len]) is .Some(r) { out.push(r) }
+        at = start + (len + 7) / 8 * 8
+    }
+}
+
+priv fn parse_record(head: [u8], data: [u8]) -> Option<WinRecord> {
+    let a = std.bytes.load_u32_le(head, 4)
+    let device = std.bytes.load_u64_le(head, 8)
+    let b = std.bytes.load_u32_le(head, 16)
+    let c = std.bytes.load_u32_le(head, 20)
+    let d = std.bytes.load_u32_le(head, 24)
+    .Some(match std.bytes.load_u32_le(head, 0) {
+        1 => .Key { device, data: idi.core.KeyboardData { make_code: low(a), flags: low(b), vk: low(c) } }
+        2 => .Mouse {
+            device
+            data: idi.core.MouseData {
+                flags: low(a), buttons: low(a >> 16), wheel: wheel_delta(b), x: c.cast_signed(), y: d.cast_signed()
+            }
+        }
+        3 => .Reports { device, size: a.to_u64(), bytes: data.to_vec() }
+        4 => .Hook { key: idi.core.HookKey { vk: low(a), scan: low(b), down: c & 1 != 0, extended: c & 2 != 0 } }
+        5 => .Arrived { device }
+        6 => .Removed { device }
+        7 => .Opened { device }
+        8 => .Shell { request: match a { 1 => .Show, 2 => .ToggleMappings, 3 => .Quit, 4 => .SessionEnding, 5 => .SessionKept, _ => return .None } }
+        _ => return .None
+    })
+}
+
+/// The shim sends the delta sign-extended.
+priv fn wheel_delta(x: u32) -> i16 { x.cast_signed().to_i16() }
+
+priv fn low(x: u32) -> u16 { (x & 0xFFFF).to_u16() }
+
+/// Builds the layout from the numbers `idi_hid_layout` gives.
+pub fn parse_layout(n: [i32]) -> Option<idi.core.HidLayout> {
+    if n.len() < 4 { return .None }
+    let l = idi.core.HidLayout { usage_page: word(n[0]), usage: word(n[1]), max_usages: n[2].cast_unsigned() }
+    let at: u64 = 4
+    while at + 10 <= n.len() {
+        l.value_caps.push(idi.core.ValueCap {
+            report_id: (n[at] & 0xFF).to_u8()
+            usage_page: word(n[at + 1]), link_collection: word(n[at + 2]), usage_min: word(n[at + 3]), usage_max: word(n[at + 4])
+            logical_min: n[at + 5], logical_max: n[at + 6], bit_size: word(n[at + 7]), report_count: word(n[at + 8])
+            is_absolute: n[at + 9] != 0
+        })
+        at += 10
+    }
+    .Some(l)
+}
+
+priv fn word(x: i32) -> u16 { low(x.cast_unsigned()) }
+
+/// `HidParser` over the shim's descriptors; `idi_hid_layout` or a reader has made them known.
+pub layer idi.core.HidParser.Windows: idi.core.HidParser needs { WinShim } {
+    fn usages(device: idi.core.DeviceId, report: [u8], max_usages: u32, mut out: Vec<idi.core.HidUsage>) -> bool {
+        let found = [0u32; 512]
+        let n = WinShim.hid_usages(device.raw, report, max_usages, mut found)
+        if n < 0 { return false }
+        for i in 0..n.to_u64() { out.push(idi.core.HidUsage { page: low(found[i] >> 16), usage: low(found[i]) }) }
+        true
+    }
+    fn usage_value(device: idi.core.DeviceId, cap: idi.core.ValueCap, usage: u16, report: [u8]) -> Option<u32> {
+        let value: u32 = 0
+        let ok = WinShim.hid_value(device.raw, cap.usage_page.to_u32(), cap.link_collection.to_u32(), usage.to_u32(), report, mut value)
+        if ok != 0 { .Some(value) } else { .None }
+    }
+}
+
+/// The first `n` bytes as text; `.None` for an error or nothing.
+priv fn text_of(buf: [u8], n: i32) -> Option<str> {
+    if n <= 0 { return .None }
+    let t = std.text.from_utf8_lossy(buf[..n.to_u64()]).trim().clone()
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+priv fn hid_text(path: str, which: i32) -> Option<str> needs { WinShim } {
+    let buf = [0u8; 1024]
+    let n = WinShim.hid_string(std.bytes.of_str(path), which, mut buf)
+    text_of(buf, n)
+}
+
+pub layer WinInput.Live: WinInput needs { WinShim } {
+    fn start() -> WinStart {
+        let bits = WinShim.start().cast_unsigned()
+        WinStart { no_input: bits & 1 != 0, no_hook: bits & 2 != 0, refused: bits >> 8 }
+    }
+    fn stop() { WinShim.stop() }
+    fn wait(timeout_ms: i32) { WinShim.wait(timeout_ms) }
+    fn drain(mut out: Vec<WinRecord>) {
+        let buf = Vec.new<u8>()
+        buf.resize_u8(65536, 0)
+        loop {
+            let n = WinShim.drain(mut buf.view_of_mut())
+            if n <= 0 { return }
+            parse_records(buf[..n.to_u64()], mut out)
+        }
+    }
+    fn hold_back(vks: Vec<u16>) {
+        let bits = [0u8; 32]
+        for vk in vks {
+            let i = (vk / 8).to_u64()
+            if i < 32 { bits[i] = bits[i] | (1u8 << (vk % 8).to_u8()) }
+        }
+        WinShim.set_candidates(bits)
+    }
+    fn devices() -> Vec<u64> {
+        let list = [0u64; 512]
+        let n = WinShim.devices(mut list)
+        if n <= 0 { [] } else { list[..n.to_u64()].to_vec() }
+    }
+    fn describe(device: u64) -> Option<WinDevice> {
+        let info = [0u32; 5]
+        if WinShim.device_info(device, mut info) < 5 { return .None }
+        let buf = [0u8; 3072]
+        let n = WinShim.device_path(device, mut buf)
+        let path = text_of(buf, n) ?? ""
+        let hid_path = idi.core.naming.to_hid_interface_path(path)
+        let got = WinShim.interface_container(std.bytes.of_str(hid_path), mut buf)
+        let container: Option<idi.core.Guid> = match text_of(buf, got) {
+            .Some(t) => idi.core.Guid.parse(t)
+            .None => .None
+        }
+        .Some(WinDevice {
+            path
+            kind: match info[0] { 0 => .Mouse, 1 => .Keyboard, _ => .Hid }
+            vendor: info[1], product: info[2], usage_page: low(info[3]), usage: low(info[4])
+            product_name: hid_text(hid_path, 0), manufacturer: hid_text(hid_path, 1), container
+        })
+    }
+    fn layout(device: u64) -> Option<idi.core.HidLayout> {
+        let numbers = Vec.new<i32>()
+        for _ in 0..4096u64 { numbers.push(0) }
+        let n = WinShim.hid_layout(device, mut numbers.view_of_mut())
+        if n < 0 { .None } else { parse_layout(numbers[..n.to_u64()]) }
+    }
+    fn forget(device: u64) { WinShim.device_forget(device) }
+    fn send_keys(keys: Vec<SentKey>) -> bool {
+        let out: Vec<u32> = []
+        for k in keys {
+            let flags = (if k.up { 1u32 << 16 } else { 0u32 }) | (if k.extended { 1u32 << 17 } else { 0u32 })
+                | (if k.scan.is_some() { 1u32 << 18 } else { 0u32 })
+            out.push(k.vk.to_u32() | flags)
+            out.push((k.scan ?? 0).to_u32())
+        }
+        WinShim.send_keys(out) != 0
+    }
+    fn send_wheel(units: i32) -> bool { WinShim.send_wheel(units) != 0 }
+    fn show_mappings(on: bool) { WinShim.tray_mappings(if on { 1 } else { 0 }) }
+    fn session_done() { WinShim.session_done() }
+}
+
+/// Splits a state and its error code, as `idi_reader_status` packs them.
+pub fn parse_reader_status(x: u64) -> ReaderStatus {
+    let error = (x & 0xFFFF_FFFF).to_u32()
+    match x >> 32 { 1 => .Reading, 2 => .NoDescriptor, 3 => .CantOpen { error }, 4 => .Failed { error }, _ => .Starting }
+}
+
+/// The instance id an interface path spells: `\\?\HID#A#B#{guid}` is `HID\A\B`.
+pub fn instance_id_from_path(path: str) -> str {
+    let start: u64 = 0
+    while start < path.len() && (path.byte(start) == '\\' || path.byte(start) == '?') { start += 1 }
+    let parts = path[start..].clone().split("#")
+    std.text.join([parts[i].clone() for i in 0..(parts.len() - 1)], "\\")
+}
+
+pub layer WinReaders.Live: WinReaders needs { WinShim } {
+    fn open(path: str) -> Option<u64> {
+        let id = WinShim.reader_start(std.bytes.of_str(path))
+        if id == 0 { .None } else { .Some(id) }
+    }
+    fn status(device: u64) -> ReaderStatus { parse_reader_status(WinShim.reader_status(device)) }
+    fn close(device: u64) { WinShim.reader_stop(device) }
+    fn instance_id(path: str) -> str {
+        let buf = [0u8; 1024]
+        let n = WinShim.interface_instance(std.bytes.of_str(path), mut buf)
+        text_of(buf, n) ?? instance_id_from_path(path)
+    }
+}

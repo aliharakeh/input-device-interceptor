@@ -1,0 +1,4 @@
+# Lets the user who is signed in at the screen read input devices and create virtual ones, which Input Device
+# Interceptor needs. This holds for every program that user runs: any of them can then read the keyboard.
+SUBSYSTEM=="input", KERNEL=="event*", TAG+="uaccess"
+SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

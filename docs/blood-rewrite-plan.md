@@ -1,15 +1,17 @@
 # Blood rewrite plan
 
-Rewrite Input Device Interceptor from Rust/Rune to [Blood](https://github.com/anomalyco/blood). The features and the
-UI stay the same: `README.md` is the parity checklist, `docs/ui-screens/` shows the target UI. The Rust app stays
-in `rust/` and keeps working until Phase 9 (switchover).
+Rewrite Input Device Interceptor from Rust/Rune to [Blood](https://github.com/anomalyco/blood), **for Windows and
+Linux**. The features and the UI stay the same: `README.md` is the parity checklist, `docs/ui-screens/` shows the
+target UI. The Rust app stays in `rust/` and keeps working until Phase 9 (switchover).
+
+The code for both systems is written first. Building and trying it on Windows comes after that.
 
 ## Toolchain
 
 Blood 0.0.25, pinned in `blood/workspace.blood`. Blood is before 1.0 and breaks compatibility between releases, and
 its Windows support is experimental, so upgrade the pin on purpose and in a commit of its own.
 
-On Windows, install:
+On Linux, install what `tools/build-blood.sh` lists. On Windows, install:
 
 - LLVM (Clang 16 or newer, with `lld-link`) and Visual Studio Build Tools (C++ desktop workload, Windows SDK)
 - Blood, with `tools/install/install.ps1 -Version 0.0.25` from its repository
@@ -18,52 +20,70 @@ On Windows, install:
 
 - The Blood workspace lives in `blood/`. Do not change `rust/` before Phase 9.
 - Until Phase 9, Blood builds go to `blood/target/` (`tools/Build-Blood.ps1`), never to `publish/`.
-- `idi.core` has no Windows and no UI dependency. `idi.platform` holds every Win32/WinRT call. Only `idi.app`
-  depends on `ui`.
+- `idi.core` has no system and no UI dependency. `idi.platform` holds every system call. Only `idi.app` depends on
+  `ui`.
+- In `idi.platform`, `linux_*` and `windows_*` files belong to one system; the rest is shared. Each system sits behind
+  services, so both engines are tested with fakes on any machine. `app/main.blood` is the only place that chooses.
 - The core asks the outside world through services (`HidParser`, `TouchDriver`, `std.sys.Fs`); the platform
   provides the real layers and tests provide fakes.
 - The JSON files in `%APPDATA%\InputDeviceInterceptor\` stay readable and writable by both apps.
 - From `blood/`, `blood check`, `blood lint` and `blood test` must pass with no findings.
-- C or C++ is allowed only where Blood cannot express the call, in `blood/platform/c/`, behind a small C interface.
+- C or C++ is allowed only where Blood cannot express the call, in `blood/platform/win/idi.c`, which only
+  carries data; decisions stay in Blood.
 - Each phase ends with a report in `docs/blood-rewrite-progress.md`: done, verified and how, open issues.
 
 ## Working without Windows
-
-Checking, linting, core tests and Windows code generation work on Linux and macOS:
 
 ```sh
 cd blood
 blood check && blood lint && blood test
 blood build idi.app.main --emit-ir --target x86_64-pc-windows-msvc -o target/ir-win
+../tools/check-windows-shim.sh   # compiles the Win32 shim with MinGW and runs its test under Wine
 ```
 
-That proves types and code generation. It does not prove linking or behavior, so a phase that touches Windows is done
-only after its check has run on Windows.
+That proves types, code generation, and the shim's hook, sending, tray and sign-out handling in Wine. It does not
+prove linking with the Microsoft tools, or behavior with real devices, Bluetooth and HidHide.
 
 ## Layout
 
 ```
 blood/
 ├─ workspace.blood, package.lock
-├─ core/        idi.core      pure logic, tested everywhere
-├─ platform/    idi.platform  Win32/WinRT layers and the input thread (Phase 3)
-└─ app/         idi.app       window, views, theme, tray → InputDeviceInterceptor.exe
+├─ core/        idi.core      pure logic
+├─ platform/    idi.platform  input engine, Bluetooth, audio, touch and desktop of each system
+│  └─ win/      idi.c         the Win32 shim and its test
+└─ app/         idi.app       window, views, theme, start-up
 ```
+
+## How each system does it
+
+| | Linux | Windows |
+|---|---|---|
+| Reading | `/dev/input/event*` | Raw Input |
+| Stopping one device's input | takes the device (`EVIOCGRAB`) and passes the rest on through a virtual copy | keyboard hook holds keys back until Raw Input names the device, then swallows or sends them again |
+| Sending | `/dev/uinput` | `SendInput` |
+| Blocking touch | takes the touch device | HidHide, with approval; the app reads the hidden channel itself |
+| Bluetooth | `bluetoothctl` | Plug and Play properties |
+| Volume | `pactl` | Core Audio |
+| Sign-in start | freedesktop autostart entry | Run key |
+| In the background | hidden window; start the app again to show it | the same, and a tray icon |
 
 ## Phases
 
-| # | Phase | Depends on | Needs Windows |
+| # | Phase | Linux | Windows |
 |---|---|---|---|
-| 0 | Toolchain and spike | – | to finish |
-| 1 | Workspace scaffold | 0 | to finish |
-| 2 | Core port and tests | 1 | no |
-| 3 | Raw Input, HID and the input thread | 0, 2 | yes |
-| 4 | Mappings, key blocking, SendInput | 3 | yes |
-| 5 | Bluetooth | 1 | yes |
-| 6 | Touch blocking | 3, 5 | yes |
-| 7 | Default volume and GPU choice | 5 | yes |
-| 8 | Theme, views, tray, settings | 0, 2 (live data: 3 to 7) | to finish |
-| 9 | Parity and switchover | all | yes |
+| 0 | Toolchain and spike | done | build to do |
+| 1 | Workspace scaffold | done | build to do |
+| 2 | Core port and tests | done | done |
+| 3 | Reading devices, the input thread | written, try with devices | written, build and try |
+| 4 | Mappings, blocking, sending | written, try with devices | written, build and try |
+| 5 | Bluetooth | written, try with devices | written, build and try |
+| 6 | Touch blocking | written, try with devices | written, build and try |
+| 7 | Default volume (no GPU choice: see the report) | written, try with devices | written, build and try |
+| 8 | Theme, views, tray, settings | done | build and try |
+| 9 | Parity and switchover | after the above | after the above |
+
+The sections below are the original descriptions for Windows. Their **checks** still have to be done there.
 
 ### 0. Toolchain and spike
 Install Blood; prove that a `ui` window plus a Win32 import type-checks and generates Windows code. **Gate:**
@@ -82,7 +102,9 @@ Port `rust/crates/core` with its tests: key and usage tables, triggers, text, GU
 decoding and gestures, mapping rules and engine, key-blocking state machine, touch session, volumes, JSON store.
 
 ### 3. Raw Input, HID and the input thread
-Message-only window, `RegisterRawInputDevices` (`RIDEV_INPUTSINK | RIDEV_DEVNOTIFY`), enumeration, arrival and removal,
+As built: the shim owns the window and the hook on threads of its own and fills a queue that the Blood input thread
+drains. The hook never waits for Blood: it holds back only keys some rule blocks, and lets all pass when the queue
+hasn't been drained for a second. Originally planned: message-only window, `RegisterRawInputDevices` (`RIDEV_INPUTSINK | RIDEV_DEVNOTIFY`), enumeration, arrival and removal,
 device naming, preparsed data with cleanup, the `HidParser` layer over `HidP_*`. The input thread owns the decoder,
 key blocker and mapping engine; commands go in and events come out over channels, so the keyboard hook never waits
 for the UI. **Check:** a console `dump` program prints the same lines as the Rust `dump` example for the same presses.
@@ -93,7 +115,8 @@ the app's extra-info value), the 30 ms expiry timer. **Check:** a headless mappe
 blocked on one device still work on another; the hook stays within Windows' time limit under load.
 
 ### 5. Bluetooth
-Classic and LE watchers merged by container, connection state, container and instance ids for interface paths. This is
+As built: Plug and Play properties of the paired devices, looked up every 3 seconds, instead of WinRT. Originally
+planned: classic and LE watchers merged by container, connection state, container and instance ids for interface paths. This is
 WinRT, which Blood has no bindings for: call the COM interfaces from Blood if that stays readable, otherwise use a small
 C++ file. **Check:** same list and connection changes as the Rust `bt` example.
 
@@ -123,6 +146,5 @@ AGENTS.md are updated, and `rust/` is removed. The removal is a separate commit,
 |---|---|
 | Blood's `ui` fails or misbehaves on Windows | Phase 0 gate, before any platform work |
 | Breaking Blood releases | Pinned version, separate upgrade commits |
-| WinRT and COM from Blood | Small C++ file as the fallback (Phase 5) |
-| Callback into Blood from the keyboard hook is too slow or unsafe | Measure first in Phase 4; fallback is a C hook with a queue |
-| No tray, unknown close-to-tray and adapter support in `ui` | Own Win32 code; answers recorded in Phase 0 and 7 |
+| The "connected" Bluetooth property isn't documented by Microsoft | Compare with Windows' own list in Phase 5; WinRT from C is the fallback |
+| No tray support in `ui` | Own Win32 code; Linux does without one |

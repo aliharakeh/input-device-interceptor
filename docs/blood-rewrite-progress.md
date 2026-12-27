@@ -5,10 +5,11 @@ verified and how, and open issues.
 
 | Phase | State |
 |---|---|
-| 0 Toolchain and spike | Works on Linux; **Windows gate open** |
-| 1 Scaffold | Done except the first Windows build |
+| 0, 1 Toolchain and scaffold | Done on Linux; **never linked on Windows** |
 | 2 Core | Done |
-| 3 to 9 | Not started |
+| 3 to 7 Platform | Written for Linux and Windows; **not tried with real devices on either** |
+| 8 Window | Done on Linux; not yet seen on Windows |
+| 9 Switchover | Not started |
 
 ## Phase 0: toolchain and spike
 
@@ -41,5 +42,54 @@ Differences from the Rust core, all internal:
 - Loading a file returns the value together with the problem, if any, so the app decides how to report it.
 - A shortcut's modifiers are grouped in `Modifiers`. The JSON is unchanged.
 
-**For later phases:** as in the Rust app, an invalid JSON file loads as defaults and the next save replaces it.
-`Loaded.problem` makes it possible to warn or keep a copy first; decide in Phase 8.
+As in the Rust app, an invalid JSON file loads as defaults and the next save replaces it. The window now says so with a
+toast.
+
+## Phases 3 to 7: platform, for Linux and Windows
+
+The plan changed: the app is to work on Linux as well as on Windows, and the code for both comes before the Windows
+build.
+
+**Linux.** One engine reads every input device. To stop an input it takes the device and passes everything else on through
+a virtual copy; to block touch it takes the touch device. The kernel gives devices back if the app crashes. Bluetooth,
+volume and links use `bluetoothctl`, `pactl` and `xdg-open`.
+
+**Windows.** `platform/win/idi.c` holds the Win32 calls (Raw Input, keyboard hook, `SendInput`, HID parsing, readers for
+hidden channels, Plug and Play, Core Audio, tray, sign-out). The logic is in Blood: `windows_engine` (with the core's
+`KeyBlocker`), `windows_touch` and `windows_hidhide`. Touch changes run on the thread of the slow lookups, so the
+approval prompt never delays input.
+
+**Verified on Linux:** `blood check` passes, `blood lint` has no findings, 130 tests pass; both engines, the touch worker and
+all parsers run against fakes. The shim compiles without warnings with GCC and Clang, and its test passes in Wine: holding a key
+back, letting other keys and our own pass, releases, a stalled app, tray click, sign-out and its cancelling, the
+sign-in entry. The whole app generates Windows code.
+
+**Not verified:**
+
+- Real devices on Linux. The build machine has no `/dev/input` or `/dev/uinput`.
+- Anything on Windows itself: linking with the Microsoft tools, HID reports, Bluetooth (Wine lacks the calls), volumes with
+  an audio device, and HidHide.
+
+Different from the Rust app:
+
+- Windows Bluetooth uses Plug and Play properties, looked up every 3 seconds, instead of WinRT notifications.
+- The release of a key that Windows saw go down always passes, so switching a rule on while its key is held can't leave
+  the key stuck.
+
+## Phase 8: window
+
+All screens are ported and compared by eye with `docs/ui-screens/`. `--demo` shows them with made-up devices, together
+with `--mappings`, `--touch`, `--sound`, `--settings`, `--light` or `--dark`.
+
+**Verified on Linux** by driving the program: menus, sliders, search, row details, theme, closing to the background, a second
+start showing the window, starting hidden, quitting with exit code 0; also with one and two processors. It uses no
+processor time when idle.
+
+Gaps against the Rust app:
+
+- **No GPU choice.** Blood's `ui` can't select an adapter. The saved setting is kept but unused. Decide before Phase 9
+  whether to drop the feature.
+- **No tray icon on Linux.** Closing hides the window; starting the app again shows it.
+- A shortcut is chosen with modifier buttons and a key list instead of being recorded.
+- The stream draws the newest 200 matching rows. Search and Copy cover all kept rows.
+- It uses the system's fonts, not the embedded ones.

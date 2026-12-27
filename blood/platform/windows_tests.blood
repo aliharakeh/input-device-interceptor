@@ -1,0 +1,428 @@
+/// The Windows engine, touch worker and parsers against a fake Windows.
+namespace idi.platform.windows_tests
+
+const RING_TOUCH: str = "\\\\?\\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&021ea7_PID&0064&Col03#9&1&0&0002#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+const VOLUME_UP: u16 = 0xAF
+
+priv fn ring() -> idi.core.Guid { idi.core.Guid.parse("11111111-2222-3333-4444-555555555555") ?? idi.core.Guid.nil() }
+
+priv struct Fake {
+    devices: Vec<u64> = []
+    describes: Vec<(u64, idi.platform.WinDevice)> = []
+    log: Vec<str> = []
+    refuse: bool = false
+    installed: bool = true
+    no_hook: bool = false
+    /// The channels being read; the id is `2^63 + 1 + index`.
+    started: u64 = 0
+}
+
+priv service Control {
+    fn plug(id: u64, d: idi.platform.WinDevice);
+    fn refuse(on: bool);
+    fn set_installed(on: bool);
+    fn no_hook();
+    fn log() -> Vec<str>;
+}
+
+priv layer FakeWindows(): idi.platform.WinInput, idi.platform.WinReaders, idi.platform.TouchTools, idi.core.TouchDriver, idi.core.HidParser, Control {
+    let state: std.sync.Shared<std.sync.Mutex<Fake>> = std.sync.Shared.new_mutex<Fake>(Fake {})
+    fn start() -> idi.platform.WinStart {
+        idi.platform.WinStart { no_hook: std.sync.Shared.with_mutex<Fake, bool>(state, |mut s: Fake| -> bool { s.no_hook }) }
+    }
+    fn stop() { note(state, "stop") }
+    fn wait(_timeout_ms: i32) {}
+    fn drain(mut _out: Vec<idi.platform.WinRecord>) {}
+    fn hold_back(vks: Vec<u16>) { note(state, "hold $vks") }
+    fn devices() -> Vec<u64> { std.sync.Shared.with_mutex<Fake, Vec<u64>>(state, |mut s: Fake| -> Vec<u64> { s.devices.clone() }) }
+    fn describe(device: u64) -> Option<idi.platform.WinDevice> {
+        std.sync.Shared.with_mutex<Fake, Option<idi.platform.WinDevice>>(state, |mut s: Fake| -> Option<idi.platform.WinDevice> {
+            for d in s.describes { if d.0 == device { return .Some(d.1.clone()) } }
+            .None
+        })
+    }
+    fn layout(_device: u64) -> Option<idi.core.HidLayout> {
+        .Some(idi.core.HidLayout { usage_page: 0x0D, usage: 0x04, max_usages: 4 })
+    }
+    fn forget(device: u64) { note(state, "forget $device") }
+    fn send_keys(keys: Vec<idi.platform.SentKey>) -> bool {
+        note(state, "keys ${std.text.join(["${k.vk}${if k.up { "u" } else { "d" }}${if k.extended { "x" } else { "" }}" for k in keys], " ")}")
+        !std.sync.Shared.with_mutex<Fake, bool>(state, |mut s: Fake| -> bool { s.refuse })
+    }
+    fn send_wheel(units: i32) -> bool { note(state, "wheel $units"); true }
+    fn show_mappings(on: bool) { note(state, "tray $on") }
+    fn session_done() { note(state, "session done") }
+
+    fn open(path: str) -> Option<u64> {
+        note(state, "read ${path.len()}")
+        .Some(std.sync.Shared.with_mutex<Fake, u64>(state, |mut s: Fake| -> u64 { s.started += 1; (1u64 << 63) + s.started }))
+    }
+    fn status(_device: u64) -> idi.platform.ReaderStatus { .Reading }
+    fn close(device: u64) { note(state, "unread ${device - (1u64 << 63)}") }
+    fn instance_id(path: str) -> str { idi.platform.instance_id_from_path(path) }
+
+    fn installed() -> bool { std.sync.Shared.with_mutex<Fake, bool>(state, |mut s: Fake| -> bool { s.installed }) }
+
+    fn hide(instance_ids: Vec<str>, enable_cloak: bool) -> bool { admin(state, "hide ${instance_ids.len()} $enable_cloak") }
+    fn unhide(instance_ids: Vec<str>, disable_cloak: bool) -> bool { admin(state, "unhide ${instance_ids.len()} $disable_cloak") }
+    fn cloak_state() -> Option<bool> { .Some(false) }
+
+    fn usages(_device: idi.core.DeviceId, _report: [u8], _max: u32, mut _out: Vec<idi.core.HidUsage>) -> bool { true }
+    fn usage_value(_device: idi.core.DeviceId, _cap: idi.core.ValueCap, _usage: u16, _report: [u8]) -> Option<u32> { .None }
+
+    fn plug(id: u64, d: idi.platform.WinDevice) {
+        std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| -> () { s.devices.push(id); s.describes.push((id, d.clone())) })
+    }
+    fn refuse(on: bool) { std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| -> () { s.refuse = on }) }
+    fn set_installed(on: bool) { std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| -> () { s.installed = on }) }
+    fn no_hook() { std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| -> () { s.no_hook = true }) }
+    fn log() -> Vec<str> { std.sync.Shared.with_mutex<Fake, Vec<str>>(state, |mut s: Fake| -> Vec<str> { std.mem.take(mut s.log) }) }
+}
+
+priv fn note(state: std.sync.Shared<std.sync.Mutex<Fake>>, text: str) {
+    std.sync.Shared.with_mutex<Fake, ()>(state, |mut s: Fake| -> () { s.log.push(text.clone()) })
+}
+
+/// A change that needs approval: refused when the user declines.
+priv fn admin(state: std.sync.Shared<std.sync.Mutex<Fake>>, text: str) -> bool {
+    note(state, text)
+    !std.sync.Shared.with_mutex<Fake, bool>(state, |mut s: Fake| -> bool { s.refuse })
+}
+
+// ------------------------------------------------------------------------------------------------ helpers
+
+priv fn keyboard(path: str, name: str) -> idi.platform.WinDevice {
+    idi.platform.WinDevice { path: path.clone(), kind: .Keyboard, product_name: .Some(name.clone()), container: .Some(ring()) }
+}
+
+priv fn rule(trigger: str) -> idi.core.MappingRule {
+    idi.core.MappingRule {
+        id: idi.core.Guid.nil(), device_key: idi.core.device_key_bt(ring()), trigger_id: trigger.clone(), enabled: true
+        operation: .ScrollDown, scroll_amount: 1.0, block_default: true
+    }
+}
+
+priv fn key(device: u64, vk: u16, down: bool) -> idi.platform.WinRecord {
+    .Key { device, data: idi.core.KeyboardData { make_code: 0x30, flags: if down { 0 } else { 1 }, vk } }
+}
+
+priv fn hook(vk: u16, down: bool) -> idi.platform.WinRecord { .Hook { key: idi.core.HookKey { vk, down, scan: 0x30, extended: true } } }
+
+priv fn time() -> idi.core.EventTime { idi.core.EventTime { unix_ms: 0 } }
+
+/// An engine with the ring's keyboard (1) and another one (2), and a rule for the ring's volume key.
+priv fn started() -> idi.platform.WinEngine needs { idi.platform.WinInput, Control } {
+    Control.plug(1, keyboard("\\\\?\\HID#ring", "Ring"))
+    let other = keyboard("\\\\?\\HID#desk", "Desk")
+    other.container = .None
+    Control.plug(2, other)
+    let e = idi.platform.WinEngine.new([rule(idi.core.triggers.key(VOLUME_UP))], true)
+    let out: Vec<idi.platform.Update> = []
+    e.start(mut out)
+    assert out.len() == 2
+    e
+}
+
+priv fn events(out: Vec<idi.platform.Update>) -> Vec<idi.core.InputEvent> {
+    let list: Vec<idi.core.InputEvent> = []
+    for u in out { if u is .Input { event } { list.push(event.clone()) } }
+    list
+}
+
+// ------------------------------------------------------------------------------------------------ the engine
+
+test "a mapped key of the ring stays stopped and scrolls" {
+    provide { FakeWindows() } {
+        let e = started()
+        assert Control.log() == ["tray true", "hold [175]"]
+        let out: Vec<idi.platform.Update> = []
+        e.turn([hook(VOLUME_UP, true), key(1, VOLUME_UP, true), hook(VOLUME_UP, false), key(1, VOLUME_UP, false)], 10, time(), mut out)
+        assert Control.log() == ["wheel -120"]
+        assert events(out)[0].behavior.contains("blocked")
+        // Nothing is waiting that a later turn would send.
+        e.turn([], 1000, time(), mut out)
+        assert Control.log().is_empty()
+    }
+}
+
+test "the same key of another keyboard is sent again" {
+    provide { FakeWindows() } {
+        let e = started()
+        let _ = Control.log()
+        let out: Vec<idi.platform.Update> = []
+        // In either order of hook and Raw Input.
+        e.turn([hook(VOLUME_UP, true), key(2, VOLUME_UP, true), key(2, VOLUME_UP, false), hook(VOLUME_UP, false)], 10, time(), mut out)
+        assert Control.log() == ["keys 175dx", "keys 175ux"]
+    }
+}
+
+test "a key without a device is sent after its time limit" {
+    provide { FakeWindows() } {
+        let e = started()
+        let _ = Control.log()
+        let out: Vec<idi.platform.Update> = []
+        e.turn([hook(VOLUME_UP, true)], 10, time(), mut out)
+        assert Control.log().is_empty() && e.sleep_ms(100) == 30
+        e.turn([], 200, time(), mut out)
+        assert Control.log() == ["keys 175dx"] && e.sleep_ms(100) == 100
+        // And at the end nothing stays behind.
+        e.turn([hook(VOLUME_UP, false)], 300, time(), mut out)
+        e.stop(301)
+        assert Control.log() == ["hold []", "stop", "keys 175ux"]
+    }
+}
+
+test "the hook holds nothing back while mappings are off" {
+    provide { FakeWindows() } {
+        let e = started()
+        let _ = Control.log()
+        e.set_enabled(false)
+        assert Control.log() == ["tray false", "hold []"]
+        e.set_enabled(true)
+        assert Control.log() == ["tray true", "hold [175]"]
+        e.set_rules([])
+        assert Control.log() == ["hold []"]
+    }
+}
+
+test "without a hook the mapping runs and says the default does too" {
+    provide { FakeWindows() } {
+        Control.no_hook()
+        Control.plug(1, keyboard("\\\\?\\HID#ring", "Ring"))
+        let e = idi.platform.WinEngine.new([rule(idi.core.triggers.key(VOLUME_UP))], true)
+        let out: Vec<idi.platform.Update> = []
+        e.start(mut out)
+        assert out[0] == .Problem { source: .Sending, text: .Some(idi.platform.NO_HOOK) }
+        e.turn([key(1, VOLUME_UP, true)], 10, time(), mut out)
+        assert Control.log() == ["tray true", "wheel -120"]
+        assert !events(out)[0].behavior.contains("blocked")
+    }
+}
+
+test "devices come and go" {
+    provide { FakeWindows() } {
+        let e = started()
+        let _ = Control.log()
+        Control.plug(3, keyboard("\\\\?\\HID#new", "New"))
+        let out: Vec<idi.platform.Update> = []
+        e.turn([.Arrived { device: 3 }, .Arrived { device: 3 }], 10, time(), mut out)
+        assert out.len() == 1
+        e.turn([.Removed { device: 3 }], 20, time(), mut out)
+        assert out[1] == .DeviceGone { id: idi.core.DeviceId { raw: 3 } }
+        // It is still in Windows' list, so the next look finds it again.
+        e.rescan(mut out)
+        assert out.len() == 3
+        assert Control.log() == ["forget 3"]
+    }
+}
+
+test "refused input is reported once and taken back" {
+    provide { FakeWindows() } {
+        let r = rule(idi.core.triggers.key(VOLUME_UP))
+        r.operation = .Keyboard
+        r.key_vk = 0x54
+        r.modifiers = idi.core.Modifiers { ctrl: true }
+        Control.plug(1, keyboard("\\\\?\\HID#ring", "Ring"))
+        let e = idi.platform.WinEngine.new([r], true)
+        let out: Vec<idi.platform.Update> = []
+        e.start(mut out)
+        let _ = Control.log()
+        Control.refuse(true)
+        out.clear()
+        for _ in 0..2u64 { e.turn([key(1, VOLUME_UP, true), key(1, VOLUME_UP, false)], 10, time(), mut out) }
+        assert Control.log() == ["keys 17d 84d 84u 17u", "keys 17d 84d 84u 17u"]
+        let problems = [u.clone() for u in out if u is .Problem { source: _, text: _ }]
+        assert problems == [.Problem { source: .Sending, text: .Some(idi.platform.SEND_REFUSED) }]
+        Control.refuse(false)
+        out.clear()
+        e.turn([key(1, VOLUME_UP, true)], 20, time(), mut out)
+        assert out.contains(.Problem { source: .Sending, text: .None })
+    }
+}
+
+test "a hidden channel appears once its description and descriptor are there" {
+    provide { FakeWindows() } {
+        let e = started()
+        let id = (1u64 << 63) + 1
+        let out: Vec<idi.platform.Update> = []
+        e.turn([.Opened { device: id }], 10, time(), mut out)
+        assert out.is_empty()
+        e.add_direct(idi.platform.DirectDevice { id, path: RING_TOUCH, name: "Ring", container: .Some(ring()) }, mut out)
+        let .Device { id: got, info } = out[0].clone() else { assert false; return }
+        assert got.raw == id && info.kind == "Touch Screen (hidden from Windows)"
+        assert e.touch_paths(ring()).is_empty()
+        e.remove_direct(id, RING_TOUCH, mut out)
+        assert out[1] == .DeviceGone { id: got }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ touch blocking
+
+priv const STORE: str = "/data"
+
+priv fn worker() -> idi.platform.TouchWorker {
+    idi.platform.TouchWorker.new(idi.core.Store { dir: STORE }, idi.core.TouchBlockState {})
+}
+
+/// Runs a job like the thread does. The answer is what the input thread hears.
+priv fn job(mut w: idi.platform.TouchWorker, j: idi.platform.TouchJob) -> Vec<idi.platform.TouchNews> needs {
+    idi.core.TouchDriver, idi.platform.WinReaders, idi.platform.TouchTools, std.sys.Fs
+} {
+    let news: Vec<idi.platform.TouchNews> = []
+    if w.begin(j) { w.run(j.clone(), mut news) }
+    news
+}
+
+priv fn block() -> idi.platform.TouchJob { .Block { device_key: "bt:ring", device_name: "Ring", container: ring(), paths: [RING_TOUCH] } }
+
+priv fn shown(mut w: idi.platform.TouchWorker) -> idi.platform.TouchSnapshot needs { idi.platform.WinReaders, idi.platform.TouchTools } {
+    let out: Vec<idi.platform.Update> = []
+    w.report(mut out)
+    if out.len() == 1 { if out[0] is .Touch { snapshot } { return snapshot.clone() } }
+    idi.platform.TouchSnapshot {}
+}
+
+test "blocking touch hides the channel, reads it, and gives it back at the end" {
+    provide { FakeWindows(), std.sys.MemFs } {
+        let w = worker()
+        assert job(mut w, block()).is_empty()
+        let _ = job(mut w, .Connected { containers: [ring()] })
+        assert w.begin(block())
+        let s = shown(mut w)
+        assert s.busy && s.messages[0].text == idi.platform.MSG_WAITING
+        let news: Vec<idi.platform.TouchNews> = []
+        w.run(block(), mut news)
+        assert Control.log() == ["hide 1 true", "read ${RING_TOUCH.len()}"]
+        assert news.len() == 1
+        s = shown(mut w)
+        assert !s.busy && s.messages.is_empty() && s.collections[0].applied
+        assert s.collections[0].reader_status == .Some(idi.platform.reader_text(.Reading))
+        // Off and on again.
+        assert job(mut w, .SetReading { on: false }).len() == 1
+        assert job(mut w, .SetReading { on: true }).len() == 1
+        let _ = Control.log()
+        assert job(mut w, .Restore { session_ending: false }).contains(.Restored { ok: true, session_ending: false })
+        assert Control.log() == ["unread 2", "unhide 1 true"]
+        // The choice is still saved, for the next start.
+        assert idi.core.Store.load_touch_block(idi.core.Store { dir: STORE }).value.collections.len() == 1
+    }
+}
+
+test "a declined approval changes nothing" {
+    provide { FakeWindows(), std.sys.MemFs } {
+        let w = worker()
+        let _ = job(mut w, .Connected { containers: [ring()] })
+        Control.refuse(true)
+        assert job(mut w, block()).is_empty()
+        let s = shown(mut w)
+        assert s.collections.is_empty() && s.messages[0].text == idi.platform.MSG_NOT_BLOCKED
+        Control.refuse(false)
+        let _ = job(mut w, block())
+        Control.refuse(true)
+        let _ = job(mut w, .Allow { device_key: "bt:ring" })
+        s = shown(mut w)
+        assert s.collections[0].applied && s.messages[0].text == idi.platform.MSG_STILL_BLOCKED
+        // Quitting fails too: the app stays and goes on reading.
+        let news = job(mut w, .Restore { session_ending: false })
+        assert news[news.len() - 1] == .Restored { ok: false, session_ending: false }
+        assert news[news.len() - 2] is .Reading { device: _ }
+        Control.refuse(false)
+        let _ = job(mut w, .Allow { device_key: "bt:ring" })
+        s = shown(mut w)
+        assert s.collections.is_empty() && s.messages.is_empty()
+    }
+}
+
+test "a saved choice is applied when the device connects, and again after a cancelled sign-out" {
+    provide { FakeWindows(), std.sys.MemFs } {
+        let w = worker()
+        let _ = job(mut w, .Connected { containers: [ring()] })
+        let _ = job(mut w, block())
+        let _ = job(mut w, .Connected { containers: [] })
+        let _ = Control.log()
+        let _ = job(mut w, .Connected { containers: [ring()] })
+        assert Control.log() == ["hide 1 true", "read ${RING_TOUCH.len()}"]
+        let _ = job(mut w, .Restore { session_ending: true })
+        // Nothing is hidden again while the session ends.
+        assert job(mut w, block()).is_empty()
+        let _ = Control.log()
+        let _ = job(mut w, .Resume)
+        assert Control.log() == ["hide 1 true", "read ${RING_TOUCH.len()}"]
+    }
+}
+
+test "without HidHide nothing is tried" {
+    provide { FakeWindows(), std.sys.MemFs } {
+        Control.set_installed(false)
+        let w = worker()
+        let _ = job(mut w, .Connected { containers: [ring()] })
+        assert job(mut w, block()).is_empty() && Control.log().is_empty() && !shown(mut w).ready
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ parsers
+
+priv fn put(mut b: Vec<u8>, x: u32) { for i in 0..4u32 { b.push(((x >> (8 * i)) & 0xFF).to_u8()) } }
+
+test "records of the shim" {
+    let b: Vec<u8> = []
+    // A wheel turn by -120 at device 7.
+    for x in [2u32, 0x0400_0000, 7, 0, 0xFFFF_FF88, 5, 0xFFFF_FFFF, 0] { put(mut b, x) }
+    // One report of three bytes, padded to eight.
+    for x in [3u32, 3, 9, 0x8000_0000, 1, 0, 0, 3] { put(mut b, x) }
+    for x in [1u8, 2, 3, 0, 0, 0, 0, 0] { b.push(x) }
+    for x in [4u32, 0xAF, 0, 0, 0x30, 3, 0, 0] { put(mut b, x) }
+    // Cut off.
+    for x in [5u32, 0, 1] { put(mut b, x) }
+    let out: Vec<idi.platform.WinRecord> = []
+    idi.platform.parse_records(b, mut out)
+    assert out == [
+        .Mouse { device: 7, data: idi.core.MouseData { buttons: 0x0400, wheel: -120, x: 5, y: -1 } }
+        .Reports { device: (1u64 << 63) + 9, size: 3, bytes: [1, 2, 3] }
+        .Hook { key: idi.core.HookKey { vk: VOLUME_UP, scan: 0x30, down: true, extended: true } }
+    ]
+}
+
+test "a report layout" {
+    let .Some(l) = idi.platform.parse_layout([0x0Di32, 4, 5, 1, 2, 1, 1, 0x30, 0x30, 0, 4095, 16, 1, 1]) else { assert false; return }
+    assert l.usage_page == 0x0D && l.max_usages == 5 && l.value_caps.len() == 1
+    assert l.value_caps[0].usage_min == 0x30 && l.value_caps[0].logical_max == 4095 && l.value_caps[0].is_absolute
+    assert idi.platform.parse_layout([1i32]).is_none()
+}
+
+test "HidHide's commands" {
+    let id = "HID\\it's"
+    assert idi.platform.hide_args([id.clone()], "C:\\app.exe", true) == " --dev-hide 'HID\\it''s' --app-reg 'C:\\app.exe' --cloak-on"
+    assert idi.platform.unhide_args([id.clone()], false) == " --dev-unhide 'HID\\it''s'"
+    let script = idi.platform.elevated_script("C:\\cli.exe", " --x", ["A"])
+    assert script == "& 'C:\\cli.exe' --x\npnputil /restart-device 'A' | Out-Null\nexit 0\n"
+    // UTF-16 with a character of two units, as `[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("aé😀"))`.
+    assert idi.platform.powershell_arguments("aé😀").ends_with("-EncodedCommand YQDpAD3YAN4=")
+}
+
+test "HidHide's answers" {
+    assert idi.platform.parse_cloak_state("-\0-\0c\0l\0o\0a\0k\0-\0o\0n\0\r\0\n\0") && !idi.platform.parse_cloak_state("--cloak-off")
+    let hidden = idi.platform.parse_hidden_devices("--dev-hide \"HID\\A\\1\"\r\n\r\n--dev-hide \"HID\\B\"\r\n")
+    assert hidden == ["HID\\A\\1", "HID\\B"]
+    assert idi.platform.all_are(hidden, ["hid\\a\\1"], true) && !idi.platform.all_are(hidden, ["HID\\C", "HID\\B"], true)
+    assert idi.platform.all_are(hidden, ["HID\\C"], false) && !idi.platform.all_are(hidden, ["hid\\b"], false)
+}
+
+test "instance ids and reader states" {
+    assert idi.platform.instance_id_from_path("\\\\?\\HID#VID_1&Col03#9&1&0#{4d1e55b2}") == "HID\\VID_1&Col03\\9&1&0"
+    assert idi.platform.parse_reader_status((3u64 << 32) | 5) == .CantOpen { error: 5 }
+    assert idi.platform.reader_text(.CantOpen { error: 3 }).starts_with("Waiting")
+}
+
+test "Bluetooth devices merge by container" {
+    let a = ring().to_text()
+    let d = idi.platform.parse_bluetooth("$a\tclassic\t0\t\n$a\tle\t1\tRing\nnonsense\n33333333-2222-3333-4444-555555555555\tclassic\t0\t\n")
+    assert d.len() == 2 && d[0].name == "Ring" && d[0].is_connected && d[0].transport == "Classic + LE"
+    assert d[1].name == "Unnamed Bluetooth device" && !d[1].is_connected
+}
+
+test "audio outputs" {
+    let o = idi.platform.parse_outputs("{0.0}.{x}\t${ring().to_text()}\t1\t40\t1\tHeadphones\n{y}\t${ring().to_text()}\t0\t-1\t0\tOld\n")
+    assert o[0].id == "{0.0}.{x}" && o[0].volume == .Some(0.4) && o[0].muted && o[0].active && o[0].name == "Headphones"
+    assert o[1].volume.is_none() && !o[1].active
+}

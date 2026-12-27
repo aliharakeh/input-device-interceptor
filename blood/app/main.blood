@@ -44,40 +44,83 @@ const NOTE_INTERVAL_MS: u64 = 500
 priv fn clock_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
 
 pub fn main() -> u8 {
-    provide {
-        std.sys.Host
-        ui.WindowHost
-        std.tasks.PoolTasks
-        idi.platform.InputSys
-        idi.platform.Evdev.Live
-        idi.platform.Radio.BlueZ
-        idi.platform.AudioOutputs.Pulse
-        idi.platform.Desktop.Freedesktop
-    } {
-        let args: Vec<str> = []
-        let i: u64 = 0
-        while std.sys.Env.arg(i) is .Some(a) { args.push(a.clone()); i += 1 }
-        let options = Options.parse(args)
-        if options.demo { return run_demo(options) }
-        let .Some(store) = idi.core.Store.from_env() else {
-            complain("No folder for the settings: the user's configuration folder is unknown.")
-            return 1
-        }
-        match (try idi.platform.claim_instance(store)) {
-            .Err(e) => {
-                complain("Could not use ${store.dir}: $e")
-                1
-            }
-            .Ok(.None) => {
-                let _ = idi.platform.request_show(store)
-                0
-            }
-            .Ok(.Some(lock)) => {
-                run_app(options, store)
-                std.sys.Fs.Lock.release(move lock)
-                0
+    if std.os.target() is .Windows {
+        provide {
+            std.sys.Host
+            ui.WindowHost
+            std.tasks.PoolTasks
+            idi.platform.WinShim
+            idi.platform.WinInput.Live
+            idi.platform.WinReaders.Live
+            idi.core.HidParser.Windows
+            idi.core.TouchDriver.HidHide
+            idi.platform.TouchTools.HidHide
+            idi.platform.Radio.Windows
+            idi.platform.AudioOutputs.Windows
+            idi.platform.Desktop.Windows
+        } {
+            let o = read_options()
+            if o.demo { return run_demo(o) }
+            match claim() {
+                .Leave { code } => code
+                .Run { store, lock } => {
+                    run_on_windows(o, store)
+                    std.sys.Fs.Lock.release(move lock)
+                    0
+                }
             }
         }
+    } else {
+        provide {
+            std.sys.Host
+            ui.WindowHost
+            std.tasks.PoolTasks
+            idi.platform.InputSys
+            idi.platform.Evdev.Live
+            idi.platform.Radio.BlueZ
+            idi.platform.AudioOutputs.Pulse
+            idi.platform.Desktop.Freedesktop
+        } {
+            let o = read_options()
+            if o.demo { return run_demo(o) }
+            match claim() {
+                .Leave { code } => code
+                .Run { store, lock } => {
+                    run_on_linux(o, store)
+                    std.sys.Fs.Lock.release(move lock)
+                    0
+                }
+            }
+        }
+    }
+}
+
+priv fn read_options() -> Options needs { std.sys.Env } {
+    let args: Vec<str> = []
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) { args.push(a.clone()); i += 1 }
+    Options.parse(args)
+}
+
+/// Whether this copy runs, holding the lock that says so, or leaves with an exit code.
+priv linear enum Claim { Leave { code: u8 }, Run { store: idi.core.Store, lock: std.sys.Fs.Lock } }
+
+/// Makes this the running copy. Another copy that already runs is asked to show itself.
+priv fn claim() -> Claim needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(store) = idi.core.Store.from_env() else {
+        complain("No folder for the settings: the user's configuration folder is unknown.")
+        return .Leave { code: 1 }
+    }
+    match (try idi.platform.claim_instance(store)) {
+        .Err(e) => {
+            complain("Could not use ${store.dir}: $e")
+            .Leave { code: 1 }
+        }
+        .Ok(.None) => {
+            let _ = idi.platform.request_show(store)
+            .Leave { code: 0 }
+        }
+        .Ok(.Some(lock)) => .Run { store, lock }
     }
 }
 
@@ -154,19 +197,27 @@ priv fn load(mut s: State, store: idi.core.Store) -> idi.core.TouchBlockState ne
     touch.value
 }
 
-priv fn run_app(o: Options, store: idi.core.Store) needs {
-    std.sys.Fs, std.sys.Random, std.sys.Clock, std.tasks.Tasks, ui.WindowHost
-    idi.platform.Evdev, idi.platform.Radio, idi.platform.AudioOutputs, idi.platform.Desktop
+/// The state from the saved files, and what the input thread starts with.
+priv fn begin(o: Options, store: idi.core.Store) -> (State, idi.platform.InputOptions) needs {
+    std.sys.Fs, std.sys.Random, idi.platform.Desktop
 } {
     let s = State.new()
     s.clock = clock_ms()
     let touch = load(mut s, store)
     s.visible = !o.background && !s.settings.start_minimized
     s.autostart = idi.platform.Desktop.autostart()
+    let start = idi.platform.InputOptions { store: store.clone(), rules: s.rules.clone(), touch }
+    (s, start)
+}
+
+priv fn run_on_linux(o: Options, store: idi.core.Store) needs {
+    std.sys.Fs, std.sys.Random, std.sys.Clock, std.tasks.Tasks, ui.WindowHost
+    idi.platform.Evdev, idi.platform.Radio, idi.platform.AudioOutputs, idi.platform.Desktop
+} {
+    let (s, start) = begin(o, store)
     let input = std.sync.Channel.unbounded<idi.platform.InputCommand>()
     let system = std.sync.Channel.unbounded<idi.platform.SystemCommand>()
     let updates = std.sync.Channel.unbounded<idi.platform.Update>()
-    let start = idi.platform.InputOptions { store: store.clone(), rules: s.rules.clone(), touch }
     scope {
         let a = fork {
             input.with_receiver { commands =>
@@ -191,6 +242,56 @@ priv fn run_app(o: Options, store: idi.core.Store) needs {
     std.sync.Channel.release(move input)
     std.sync.Channel.release(move system)
     std.sync.Channel.release(move updates)
+}
+
+priv fn run_on_windows(o: Options, store: idi.core.Store) needs {
+    std.sys.Fs, std.sys.Random, std.sys.Clock, std.tasks.Tasks, ui.WindowHost
+    idi.platform.WinInput, idi.platform.WinReaders, idi.platform.TouchTools, idi.core.HidParser, idi.core.TouchDriver
+    idi.platform.Radio, idi.platform.AudioOutputs, idi.platform.Desktop
+} {
+    let (s, start) = begin(o, store)
+    let input = std.sync.Channel.unbounded<idi.platform.InputCommand>()
+    let system = std.sync.Channel.unbounded<idi.platform.SystemCommand>()
+    let updates = std.sync.Channel.unbounded<idi.platform.Update>()
+    let jobs = std.sync.Channel.unbounded<idi.platform.TouchJob>()
+    let news = std.sync.Channel.unbounded<idi.platform.TouchNews>()
+    scope {
+        let a = fork {
+            input.with_receiver { commands =>
+                news.with_receiver { heard =>
+                    let out = updates.sink()
+                    let given = jobs.sink()
+                    idi.platform.run_windows_input(start.clone(), commands, given, heard, out)
+                    given.release()
+                    out.release()
+                }
+            }
+        }
+        let b = fork {
+            system.with_receiver { commands =>
+                jobs.with_receiver { taken =>
+                    let out = updates.sink()
+                    let said = news.sink()
+                    idi.platform.run_windows_system(start.clone(), commands, taken, said, out)
+                    said.release()
+                    out.release()
+                }
+            }
+        }
+        window_loop(mut s, store, input, system, updates)
+        // After a proper end the input thread is gone already. Otherwise it leaves the order to give touch back, which
+        // the other thread carries out before it ends.
+        let _ = input.try_send(.Stop)
+        input.close()
+        (move a).join()
+        let _ = system.try_send(.Stop)
+        (move b).join()
+    }
+    std.sync.Channel.release(move input)
+    std.sync.Channel.release(move system)
+    std.sync.Channel.release(move updates)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
 }
 
 /// Runs the window until the app may leave: after `Quit`, once the input thread has given every device back.

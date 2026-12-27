@@ -6,7 +6,12 @@ Package {
     version: "0.1.0"
     caps: [.Env, .Fs, .Random, .Clock, .Process]
     ffi: Ffi {
-        symbols: ["open", "close", "read", "write", "poll", "ioctl", "flock"]
+        symbols: ["open", "close", "read", "write", "poll", "ioctl", "flock", "idi_*"]
+        windows: Link {
+            c_sources: ["win/idi.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["user32", "shell32", "advapi32", "ole32", "hid", "cfgmgr32"]
+        }
     }
     deps: [
         Dep { name: "idi.core", source: .Path { path: "../core" }, caps: [.Env, .Fs, .Random] }

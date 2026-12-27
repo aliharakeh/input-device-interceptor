@@ -1,0 +1,89 @@
+/// Bluetooth, volume and sign-in start on Windows, through the shim's lookups.
+namespace idi.platform
+
+priv const UNNAMED_DEVICE: str = "Unnamed Bluetooth device"
+/// The name of the Run entry; earlier versions of the app use the same one.
+priv const RUN_ENTRY: str = "InputDeviceInterceptor"
+priv const LIST_BYTES: u64 = 262_144
+
+/// The endpoints `idi_bluetooth` lists, merged into devices: one container can have a Classic and a Low Energy side.
+pub fn parse_bluetooth(text: str) -> Vec<idi.core.BluetoothDevice> {
+    let out: Vec<idi.core.BluetoothDevice> = []
+    for line in text.split("\n") {
+        let f = line.split("\t")
+        if f.len() < 4 { continue }
+        let .Some(container_id) = idi.core.Guid.parse(f[0]) else { continue }
+        let transport = if f[1] == "le" { "Bluetooth LE" } else { "Bluetooth Classic" }
+        let is_connected = f[2] == "1"
+        let name = f[3].trim().clone()
+        match out.find_index({ d => d.container_id == container_id }) {
+            .Some(i) => {
+                if out[i].transport != transport { out[i].transport = "Classic + LE" }
+                out[i].is_connected = out[i].is_connected || is_connected
+                if out[i].name.is_empty() { out[i].name = name }
+            }
+            .None => out.push(idi.core.BluetoothDevice { container_id, name, transport, is_connected })
+        }
+    }
+    for i in 0..out.len() { if out[i].name.is_empty() { out[i].name = UNNAMED_DEVICE } }
+    out
+}
+
+/// What `idi_audio` lists.
+pub fn parse_outputs(text: str) -> Vec<AudioEndpoint> {
+    let out: Vec<AudioEndpoint> = []
+    for line in text.split("\n") {
+        let f = line.split("\t")
+        if f.len() < 6 { continue }
+        let .Some(container) = idi.core.Guid.parse(f[1]) else { continue }
+        out.push(AudioEndpoint {
+            id: f[0].clone(), container, name: f[5].trim().clone(), active: f[2] == "1", volume: first_percent("${f[3]}%"), muted: f[4] == "1"
+        })
+    }
+    out
+}
+
+priv fn list_text(buf: [u8], n: i32) -> Option<str> {
+    if n < 0 { .None } else { .Some(std.text.from_utf8_lossy(buf[..n.to_u64()])) }
+}
+
+pub layer Radio.Windows: Radio needs { WinShim } {
+    fn paired() -> Result<Vec<idi.core.BluetoothDevice>, str> {
+        let buf = Vec.new<u8>()
+        buf.resize_u8(LIST_BYTES, 0)
+        let n = WinShim.bluetooth(mut buf.view_of_mut())
+        match list_text(buf, n) {
+            .Some(t) => .Ok(parse_bluetooth(t))
+            .None => .Err("Windows didn't list the Bluetooth devices.")
+        }
+    }
+}
+
+pub layer AudioOutputs.Windows: AudioOutputs needs { WinShim } {
+    fn list() -> Result<Vec<AudioEndpoint>, str> {
+        let buf = Vec.new<u8>()
+        buf.resize_u8(LIST_BYTES, 0)
+        let n = WinShim.audio(mut buf.view_of_mut())
+        match list_text(buf, n) {
+            .Some(t) => .Ok(parse_outputs(t))
+            .None => .Err("Windows didn't list the audio outputs.")
+        }
+    }
+    fn set_volume(id: str, level: f32) -> bool {
+        WinShim.audio_set(std.bytes.of_str(id), (idi.core.clamp_level(level) * 100.0 + 0.5).to_i32()) != 0
+    }
+}
+
+pub layer Desktop.Windows: Desktop needs { WinShim, std.sys.Process } {
+    fn autostart() -> bool { WinShim.run_entry_exists(std.bytes.of_str(RUN_ENTRY)) != 0 }
+    fn set_autostart(on: bool) -> bool {
+        let command = ""
+        if on {
+            let .Ok(exe) = (try std.sys.Process.self_path()) else { return false }
+            command = "\"$exe\" --startup"
+        }
+        WinShim.run_entry_set(std.bytes.of_str(RUN_ENTRY), std.bytes.of_str(command)) != 0
+    }
+    fn open_url(url: str) -> bool { WinShim.open_url(std.bytes.of_str(url)) != 0 }
+    fn prefers_dark() -> bool { WinShim.prefers_dark() != 0 }
+}

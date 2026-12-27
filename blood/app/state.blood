@@ -586,7 +586,7 @@ pub fn State.quit(mut s: State) {
     s.quitting = true
     if s.rules_due.is_some() { s.save_rules() }
     if s.volumes_due.is_some() { s.save_volumes() }
-    s.effects.push(.System { command: .Stop })
+    // The other thread runs on: giving touch back can fail, and then the app stays.
     s.effects.push(.Input { command: .Stop })
 }
 

@@ -9,10 +9,12 @@ the rewrite from C# are in `docs/rust-rewrite-plan.md` and `docs/rust-rewrite-pr
 
 ## Blood rewrite (in progress)
 
-`blood/` is a rewrite of the app in [Blood](https://github.com/anomalyco/blood). Follow `docs/blood-rewrite-plan.md` and
+`blood/` is a rewrite of the app in [Blood](https://github.com/anomalyco/blood) for Windows and Linux. Follow `docs/blood-rewrite-plan.md` and
 report in `docs/blood-rewrite-progress.md`. The Rust app is still the one that ships: until the switchover phase,
-leave `rust/` alone and never put a Blood build in `publish/`. `tools/Build-Blood.ps1` builds into `blood/target/`,
-which is ignored by Git and not a deliverable.
+leave `rust/` alone and never put a Blood build in `publish/`. `tools/Build-Blood.ps1` (Windows) and
+`tools/build-blood.sh` (Linux) build into `blood/target/`, which is ignored by Git and not a deliverable.
+
+Code for one system lives in `blood/platform/linux_*` or `windows_*` files; everything else must work on both.
 
 Run from `blood/`; all must pass with no findings:
 
@@ -21,6 +23,10 @@ blood check
 blood lint
 blood test
 ```
+
+After changing `blood/platform/win/`, also run `tools/check-windows-shim.sh` (Linux, with MinGW and Wine). After changing
+Windows code on Linux, make sure `blood build idi.app.main --emit-ir --target x86_64-pc-windows-msvc -o target/ir-win`
+succeeds.
 
 ## Checks
 

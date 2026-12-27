@@ -1,0 +1,258 @@
+/// Touch blocking on Windows: hides the touch channel of connected devices with HidHide, reads it for touch mappings
+/// meanwhile, and gives it back when the app quits. It runs on the thread of the slow lookups, because every change
+/// waits for the user's approval.
+namespace idi.platform
+
+pub const MSG_WAITING: str = "Waiting for administrator approval…"
+pub const MSG_NOT_APPLIED: str = "Saved touch blocking was not applied. Administrator approval was declined or HidHide failed. Reconnect the device to retry."
+pub const MSG_NO_CHANNEL: str = "The device's touch channel isn't connected right now — wake the ring and try again."
+pub const MSG_NOT_BLOCKED: str = "Not blocked: administrator approval was declined, or HidHide didn't accept the change."
+pub const MSG_STILL_BLOCKED: str = "Still blocked: administrator approval was declined, or HidHide didn't accept the change."
+
+/// What the input thread hands on.
+@derive(Eq, Show)
+pub enum TouchJob {
+    /// `paths` are the touch collections Windows can see.
+    Block { device_key: str, device_name: str, container: idi.core.Guid, paths: Vec<str> }
+    Allow { device_key: str }
+    SetReading { on: bool }
+    Connected { containers: Vec<idi.core.Guid> }
+    /// Give touch back before the app or the session ends. The saved choices stay.
+    Restore { session_ending: bool }
+    /// The session goes on after all.
+    Resume
+}
+
+/// What the input thread is told.
+@derive(Eq, Show)
+pub enum TouchNews {
+    Reading { device: DirectDevice }
+    NotReading { id: u64, path: str }
+    Restored { ok: bool, session_ending: bool }
+}
+
+@derive(Eq, Show)
+priv struct Channel { id: u64, path: str }
+
+pub struct TouchWorker {
+    priv store: idi.core.Store
+    priv state: idi.core.TouchBlockState
+    priv session: idi.core.TouchBlockSession = idi.core.TouchBlockSession.new()
+    priv readers: Vec<Channel> = []
+    priv connected: Vec<idi.core.Guid> = []
+    priv messages: Vec<DeviceMessage> = []
+    priv busy: bool = false
+    /// Touch was given back for good: nothing is hidden any more.
+    priv ended: bool = false
+    priv last: Option<TouchSnapshot> = .None
+}
+
+pub fn TouchWorker.new(move store: idi.core.Store, move state: idi.core.TouchBlockState) -> TouchWorker { TouchWorker { store, state } }
+
+/// Marks what a job is about to do, so the window can say so while the user is asked. False when the job does nothing.
+pub fn TouchWorker.begin(mut w: TouchWorker, job: TouchJob) -> bool needs { TouchTools } {
+    match job {
+        .Resume => return w.ended
+        .Restore { session_ending: _ } => { w.busy = !w.ended; return true }
+        .Connected { containers } => {
+            if containers == w.connected { return false }
+            w.connected = containers.clone()
+            if w.ended { return false }
+            w.busy = true
+            return true
+        }
+        _ => {}
+    }
+    if w.ended { return false }
+    match job {
+        .SetReading { on } => on != w.state.read_while_blocked
+        .Block { device_key, container, .. } => {
+            if !TouchTools.installed() || !w.connected.contains(container) || !w.saved(device_key).is_empty() { return false }
+            w.say(device_key, .Some(MSG_WAITING))
+            w.busy = true
+            true
+        }
+        .Allow { device_key } => {
+            if !TouchTools.installed() || w.connected_of(w.saved(device_key)).is_empty() { return false }
+            w.say(device_key, .Some(MSG_WAITING))
+            w.busy = true
+            true
+        }
+        _ => false
+    }
+}
+
+/// Does what `begin` announced.
+pub fn TouchWorker.run(mut w: TouchWorker, move job: TouchJob, mut news: Vec<TouchNews>) needs {
+    idi.core.TouchDriver, WinReaders, std.sys.Fs
+} {
+    match move job {
+        .Block { device_key, device_name, container, paths } => {
+            let text = w.block(device_key, device_name, container, paths, mut news)
+            w.say(device_key, text)
+        }
+        .Allow { device_key } => {
+            let text = w.allow(device_key, mut news)
+            w.say(device_key, text)
+        }
+        .SetReading { on } => {
+            w.state.read_while_blocked = on
+            let problem = w.save()
+            if problem is .Some(t) { for c in w.state.collections.clone() { w.say(c.device_key, .Some(t.clone())) } }
+            w.update_readers(mut news)
+        }
+        .Connected { containers: _ } => w.refresh(mut news)
+        .Resume => { w.ended = false; w.refresh(mut news) }
+        .Restore { session_ending } => {
+            let ok = w.ended || w.restore(session_ending, mut news)
+            news.push(.Restored { ok, session_ending })
+        }
+    }
+    w.busy = false
+}
+
+/// The state to show, when it differs from the last one.
+pub fn TouchWorker.report(mut w: TouchWorker, mut out: Vec<Update>) needs { TouchTools, WinReaders } {
+    let s = TouchSnapshot {
+        ready: TouchTools.installed(), busy: w.busy, read_while_blocked: w.state.read_while_blocked, messages: w.messages.clone()
+    }
+    for c in w.state.collections {
+        let status: Option<str> = match w.readers.find_index({ r => r.path == c.interface_path }) {
+            .Some(i) => .Some(reader_text(WinReaders.status(w.readers[i].id)))
+            .None => .None
+        }
+        s.collections.push(CollectionStatus { entry: c.clone(), applied: w.session.is_applied(c), reader_status: status })
+    }
+    if w.last is .Some(l) { if l == s { return } }
+    w.last = .Some(s.clone())
+    out.push(.Touch { snapshot: s })
+}
+
+/// Ends the readers without giving touch back.
+pub fn TouchWorker.close(mut w: TouchWorker) needs { WinReaders } {
+    for r in w.readers { WinReaders.close(r.id) }
+    w.readers.clear()
+}
+
+pub fn reader_text(s: ReaderStatus) -> str {
+    match s {
+        .Starting => "Starting…"
+        .Reading => "Reading touch directly — Windows doesn't see it."
+        .NoDescriptor => "The device's report descriptor can't be read."
+        .CantOpen { error: 2 | 3 } => "Waiting for the device (asleep or disconnected)…"
+        .CantOpen { error: 5 } => "Access denied — this copy of the app isn't on HidHide's allowed list. Block touch again to add it."
+        .CantOpen { error: 32 } => "Windows still holds the touch channel — turn the ring off and on (or Allow, then Block again)."
+        .CantOpen { error } => "The device can't be opened (error $error)."
+        .Failed { error } => "Reading stopped (error $error); trying again…"
+    }
+}
+
+priv fn TouchWorker.saved(w: TouchWorker, device_key: str) -> Vec<idi.core.BlockedCollection> {
+    [c.clone() for c in w.state.collections if c.device_key == device_key]
+}
+
+priv fn TouchWorker.connected_of(w: TouchWorker, list: Vec<idi.core.BlockedCollection>) -> Vec<idi.core.BlockedCollection> {
+    let out: Vec<idi.core.BlockedCollection> = []
+    for c in list { if c.container_id is .Some(g) { if w.connected.contains(g) { out.push(c.clone()) } } }
+    out
+}
+
+priv fn TouchWorker.say(mut w: TouchWorker, device_key: str, move text: Option<str>) {
+    w.messages.retain { m => m.device_key != device_key }
+    if move text is .Some(t) { w.messages.push(DeviceMessage { device_key: device_key.clone(), text: t }) }
+}
+
+/// Saves the choices; the answer is what went wrong.
+priv fn TouchWorker.save(w: TouchWorker) -> Option<str> needs { std.sys.Fs } {
+    match (try w.store.save_touch_block(w.state)) {
+        .Ok(_) => .None
+        .Err(e) => .Some("Could not save touch blocking: $e")
+    }
+}
+
+/// Starts and stops readers so that exactly the hidden, connected channels are read.
+priv fn TouchWorker.update_readers(mut w: TouchWorker, mut news: Vec<TouchNews>) needs { WinReaders } {
+    let wanted: Vec<idi.core.BlockedCollection> = []
+    if w.state.read_while_blocked && !w.ended {
+        for c in w.connected_of(w.state.collections) { if w.session.is_applied(c) { wanted.push(c.clone()) } }
+    }
+    let kept: Vec<Channel> = []
+    for r in w.readers {
+        if wanted.find_index({ c => c.interface_path == r.path }).is_some() { kept.push(r.clone()); continue }
+        WinReaders.close(r.id)
+        news.push(.NotReading { id: r.id, path: r.path.clone() })
+    }
+    w.readers = kept
+    for c in wanted {
+        if w.readers.find_index({ r => r.path == c.interface_path }).is_some() { continue }
+        let .Some(id) = WinReaders.open(c.interface_path) else { continue }
+        w.readers.push(Channel { id, path: c.interface_path.clone() })
+        news.push(.Reading {
+            device: DirectDevice { id, path: c.interface_path.clone(), name: c.device_name.clone(), container: c.container_id }
+        })
+    }
+}
+
+/// Applies the saved choices to the devices connected now.
+priv fn TouchWorker.refresh(mut w: TouchWorker, mut news: Vec<TouchNews>) needs { idi.core.TouchDriver, WinReaders, std.sys.Fs } {
+    let entries = w.connected_of(w.state.collections)
+    let owned = w.state.cloak_enabled_by_app
+    let text: Option<str> = if !w.session.apply(mut w.state, entries) {
+        .Some(MSG_NOT_APPLIED)
+    } else if w.state.cloak_enabled_by_app != owned {
+        w.save()
+    } else { .None }
+    for c in entries { w.say(c.device_key, text.clone()) }
+    w.update_readers(mut news)
+}
+
+priv fn TouchWorker.block(
+    mut w: TouchWorker, device_key: str, device_name: str, container: idi.core.Guid, paths: Vec<str>, mut news: Vec<TouchNews>,
+) -> Option<str> needs { idi.core.TouchDriver, WinReaders, std.sys.Fs } {
+    if paths.is_empty() { return .Some(MSG_NO_CHANNEL) }
+    let added = [idi.core.BlockedCollection {
+        device_key: device_key.clone()
+        device_name: device_name.clone()
+        interface_path: p.clone()
+        instance_id: WinReaders.instance_id(p)
+        container_id: .Some(container)
+    } for p in paths]
+    let all = w.connected_of(w.state.collections)
+    for c in added { all.push(c.clone()) }
+    if !w.session.apply(mut w.state, all) { return .Some(MSG_NOT_BLOCKED) }
+    for c in added { w.state.collections.push(c.clone()) }
+    let problem = w.save()
+    w.update_readers(mut news)
+    problem
+}
+
+priv fn TouchWorker.allow(mut w: TouchWorker, device_key: str, mut news: Vec<TouchNews>) -> Option<str> needs {
+    idi.core.TouchDriver, WinReaders, std.sys.Fs
+} {
+    let entries = w.saved(device_key)
+    let last = w.state.cloak_enabled_by_app && entries.len() == w.state.collections.len()
+    if !idi.core.TouchDriver.unhide([c.instance_id.clone() for c in entries], last) { return .Some(MSG_STILL_BLOCKED) }
+    w.session.forget(entries)
+    w.state.collections.retain { c => c.device_key != device_key }
+    if last { w.state.cloak_enabled_by_app = false }
+    let problem = w.save()
+    w.update_readers(mut news)
+    problem
+}
+
+priv fn TouchWorker.restore(mut w: TouchWorker, session_ending: bool, mut news: Vec<TouchNews>) -> bool needs {
+    idi.core.TouchDriver, WinReaders, std.sys.Fs
+} {
+    // The readers must let go of the channels before HidHide restarts them.
+    w.ended = true
+    w.update_readers(mut news)
+    let applied = [c.clone() for c in w.connected_of(w.state.collections) if w.session.is_applied(c)]
+    let owned = w.state.cloak_enabled_by_app
+    let ok = w.session.restore(mut w.state, applied)
+    if ok && w.state.cloak_enabled_by_app != owned { let _ = w.save() }
+    if !ok && !session_ending {
+        w.ended = false
+        w.update_readers(mut news)
+    }
+    ok
+}

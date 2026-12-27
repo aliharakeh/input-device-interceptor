@@ -88,7 +88,7 @@ pub fn HidLayout.touch_range(l: HidLayout) -> i32 {
 pub struct HidUsage { pub page: u16, pub usage: u16 }
 
 /// Parses input reports with the preparsed data of the device they came from.
-pub service HidParser {
+pub shareable service HidParser {
     /// Appends the buttons currently pressed in `report` (`HidP_GetUsagesEx` with at most `max_usages` entries).
     /// False if the report could not be parsed.
     fn usages(device: DeviceId, report: [u8], max_usages: u32, mut out: Vec<HidUsage>) -> bool;

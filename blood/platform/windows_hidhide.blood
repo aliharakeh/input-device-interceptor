@@ -1,0 +1,116 @@
+/// HidHide (<https://github.com/nefarius/HidHide>), a filter driver that hides HID devices from Windows and from every
+/// app except those on its allowed list. Reading its state runs `HidHideCLI.exe`. Changing it runs one PowerShell as
+/// administrator (a single approval prompt), which calls the CLI and restarts each device so the change takes effect.
+namespace idi.platform
+
+priv const CLI_TIMEOUT_NS: u64 = 5_000_000_000
+
+/// A PowerShell string literal.
+pub fn powershell_quote(value: str) -> str { "'${value.replace("'", "''")}'" }
+
+pub fn hide_args(instance_ids: Vec<str>, app_path: str, turn_cloak_on: bool) -> str {
+    let args = std.text.join([" --dev-hide ${powershell_quote(id)}" for id in instance_ids], "")
+    "$args --app-reg ${powershell_quote(app_path)}${if turn_cloak_on { " --cloak-on" } else { "" }}"
+}
+
+pub fn unhide_args(instance_ids: Vec<str>, turn_cloak_off: bool) -> str {
+    let args = std.text.join([" --dev-unhide ${powershell_quote(id)}" for id in instance_ids], "")
+    "$args${if turn_cloak_off { " --cloak-off" } else { "" }}"
+}
+
+/// What runs as administrator.
+pub fn elevated_script(cli: str, args: str, restart_ids: Vec<str>) -> str {
+    let restarts = std.text.join(["pnputil /restart-device ${powershell_quote(id)} | Out-Null\n" for id in restart_ids], "")
+    "& ${powershell_quote(cli)}$args\n${restarts}exit 0\n"
+}
+
+/// The script as PowerShell's `-EncodedCommand`: Base64 of UTF-16.
+pub fn powershell_arguments(script: str) -> str {
+    let bytes: Vec<u8> = []
+    for c in std.text.chars(script) {
+        let n: u32 = c
+        if n < 0x1_0000 {
+            push_u16(mut bytes, n.to_u16())
+        } else {
+            push_u16(mut bytes, (0xD800 + ((n - 0x1_0000) >> 10)).to_u16())
+            push_u16(mut bytes, (0xDC00 + ((n - 0x1_0000) & 0x3FF)).to_u16())
+        }
+    }
+    let encoded: Vec<u8> = []
+    encoded.resize_u8(std.enc.base64_encoded_len(bytes.len(), .Standard), 0)
+    let _ = std.enc.base64_encode_into(bytes, .Standard, mut encoded.view_of_mut())
+    "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${std.text.from_utf8_lossy(encoded)}"
+}
+
+/// The CLI may print UTF-16; what matters in it is plain ASCII.
+priv fn plain(output: str) -> str { output.replace("\0", "") }
+
+pub fn parse_cloak_state(output: str) -> bool { plain(output).contains("--cloak-on") }
+
+pub fn parse_hidden_devices(output: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in plain(output).split("\n") {
+        let at = match (try line.find("--dev-hide")) { .Ok(i) => i, .Err(_) => continue }
+        let id = line[at + "--dev-hide".len()..].clone().replace("\"", "")
+        out.push(id.trim().clone())
+    }
+    out
+}
+
+/// Whether every one (or, for `hidden` false, none) of `instance_ids` is in `list`, ignoring case.
+pub fn all_are(list: Vec<str>, instance_ids: Vec<str>, hidden: bool) -> bool {
+    let known = [std.text.upper(id) for id in list]
+    for id in instance_ids { if known.contains(std.text.upper(id)) != hidden { return false } }
+    true
+}
+
+/// Where HidHide's installer puts the CLI, when it is there.
+pub fn hidhide_cli() -> Option<str> needs { std.sys.Fs, WinShim } {
+    let buf = [0u8; 1024]
+    let n = WinShim.program_files(mut buf)
+    let base = text_of(buf, n) ?? "C:\\Program Files"
+    let path = "$base\\Nefarius Software Solutions\\HidHide\\x64\\HidHideCLI.exe"
+    if (try std.sys.Fs.stat(path)) is .Ok(_) { .Some(path) } else { .None }
+}
+
+priv fn run_cli(argument: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, WinShim } {
+    let cmd = std.sys.command(hidhide_cli()?)
+    cmd.args.push(argument.clone())
+    cmd.timeout_ns = CLI_TIMEOUT_NS
+    if (try std.sys.Process.run_status(cmd)) is .Ok(o) {
+        if o.status is .Code { code: 0 } && !o.timed_out { return .Some(o.stdout.clone()) }
+    }
+    .None
+}
+
+priv fn run_elevated(args: str, instance_ids: Vec<str>) -> bool needs { std.sys.Fs, WinShim } {
+    let .Some(cli) = hidhide_cli() else { return false }
+    let arguments = powershell_arguments(elevated_script(cli, args, instance_ids))
+    WinShim.run_elevated(std.bytes.of_str("powershell.exe"), std.bytes.of_str(arguments)) != 0
+}
+
+/// Asks HidHide itself whether a change took effect.
+priv fn hidden_is(instance_ids: Vec<str>, hidden: bool) -> bool needs { std.sys.Fs, std.sys.Process, WinShim } {
+    match run_cli("--dev-list") {
+        .Some(t) => all_are(parse_hidden_devices(t), instance_ids, hidden)
+        .None => false
+    }
+}
+
+pub layer idi.core.TouchDriver.HidHide: idi.core.TouchDriver needs { std.sys.Fs, std.sys.Process, WinShim } {
+    fn hide(instance_ids: Vec<str>, enable_cloak: bool) -> bool {
+        let .Ok(exe) = (try std.sys.Process.self_path()) else { return false }
+        run_elevated(hide_args(instance_ids, exe, enable_cloak), instance_ids) && hidden_is(instance_ids, true)
+    }
+    fn unhide(instance_ids: Vec<str>, disable_cloak: bool) -> bool {
+        run_elevated(unhide_args(instance_ids, disable_cloak), instance_ids) && hidden_is(instance_ids, false)
+    }
+    fn cloak_state() -> Option<bool> { .Some(parse_cloak_state(run_cli("--cloak-state")?)) }
+}
+
+/// Whether blocking touch is possible at all.
+pub shareable service TouchTools { fn installed() -> bool; }
+
+pub layer TouchTools.HidHide: TouchTools needs { std.sys.Fs, WinShim } {
+    fn installed() -> bool { hidhide_cli().is_some() }
+}
