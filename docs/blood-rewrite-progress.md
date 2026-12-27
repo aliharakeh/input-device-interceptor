@@ -8,7 +8,7 @@ verified and how, and open issues.
 | 0, 1 Toolchain and scaffold | Done; both build in GitHub Actions |
 | 2 Core | Done |
 | 3 to 7 Platform | Written for Linux and Windows; **not tried with real devices on either** |
-| 8 Window | Done on Linux; on Windows it opens and draws, not used yet |
+| 8 Window | Done on Linux; works in Wine, not yet used on a Windows PC |
 | 9 Switchover | Not started |
 
 ## Phase 0: toolchain and spike
@@ -17,13 +17,12 @@ verified and how, and open issues.
 - A `ui` window with a Win32 import (`GetTickCount`) passes `blood check` and generates Windows x86-64 code.
 - The Windows build links, and its window opens and draws, on GitHub's Windows Server 2025 machine. Still to do by hand on
   Windows: use `blood/target/windows/InputDeviceInterceptor.exe` and answer the questions listed under Phase 0 in the plan.
-- Blood's packages have no tray icon support, so the tray will be our own Win32 code.
+- Blood's packages have no tray icon support, so the tray is our own Win32 code.
 
 ## Phase 1: scaffold
 
 - `blood/` workspace with `idi.core` and `idi.app`, compiler version and dependencies pinned.
-- `idi.app` opens one window showing a key description from the core and a dark theme switch. It is the program for the
-  Phase 0 gate, not the start of the real UI. It has the app's icon and version info.
+- `idi.app` opened one window for the Phase 0 gate, with the app's icon and version info. Phase 8 replaced it.
 - `tools/Build-Blood.ps1` checks, tests and builds into `blood/target/windows/`. It puts
   `vcruntime140.dll` beside the program, which Blood links and Windows lacks.
 
@@ -48,7 +47,7 @@ toast.
 
 ## Phases 3 to 7: platform, for Linux and Windows
 
-The plan changed: the app is to work on Linux as well as on Windows, and the code for both comes before the Windows
+The plan changed: the app is to work on Linux as well as on Windows, and the code for both came before the Windows
 build.
 
 **Linux.** One engine reads every input device. To stop an input it takes the device and passes everything else on through
@@ -60,10 +59,10 @@ hidden channels, Plug and Play, Core Audio, tray, sign-out). The logic is in Blo
 `KeyBlocker`), `windows_touch` and `windows_hidhide`. Touch changes run on the thread of the slow lookups, so the
 approval prompt never delays input.
 
-**Verified on Linux:** `blood check` passes, `blood lint` has no findings, 130 tests pass; both engines, the touch worker and
-all parsers run against fakes. The shim compiles without warnings with GCC and Clang, and its test passes in Wine: holding a key
-back, letting other keys and our own pass, releases, a stalled app, tray click, sign-out and its cancelling, the
-sign-in entry. The whole app generates Windows code.
+**Verified on Linux:** `blood check` passes, `blood lint` has no findings, 130 tests pass; both engines, the touch
+worker and all parsers run against fakes. The shim compiles without warnings with GCC and Clang, and its test passes
+in Wine: holding a key back, letting other keys and our own pass, releases, a stalled app, tray click, sign-out and
+its cancelling, the sign-in entry. The whole app generates Windows code.
 
 **Verified in Wine 9** with the whole Windows program, linked on Linux with Microsoft's SDK libraries: it lists Wine's
 keyboard and mouse, shows their input, blocks a mapped key in another program and scrolls or sends a shortcut instead,
@@ -100,3 +99,29 @@ Gaps against the Rust app:
 - A shortcut is chosen with modifier buttons and a key list instead of being recorded.
 - The stream draws the newest 200 matching rows. Search and Copy cover all kept rows.
 - It uses the system's fonts, not the embedded ones.
+
+## Builds
+
+`.github/workflows/blood.yml` checks, tests, builds and starts the app on Ubuntu 24.04 and Windows Server 2025, and keeps
+both programs as artifacts. The first runs showed that a fresh clone needs `blood pkg fetch`, that wgpu-native's headers
+must be in a system folder, and that the Windows program needs `vcruntime140.dll`; the build scripts now handle or
+explain all three.
+
+## Compared with the Rust app
+
+Measured on 27 December 2026 on one Linux machine with 4 cores. Both were built for Windows with the same Microsoft
+libraries and run in Wine 9 with a software graphics driver.
+
+| | Rust | Blood |
+|---|---|---|
+| Release build from scratch | 546 s | 37 s |
+| Release build after changing one line | 174 s | 2.5 to 3.5 s (Linux build) |
+| Debug build after changing one line | 11 s | 1.6 to 2.5 s (Linux build) |
+| Peak memory of the release build | 5.7 GB | 1.3 GB |
+| Program | 42.7 MB | 2.7 MB |
+| Memory while running | 640 MB | 320 MB |
+| Start until the window is drawn | 0.3 s | 0.6 s |
+| Mapped key until another program scrolls (median) | 1.0 ms | 1.4 ms |
+
+Build times and sizes should carry over to a PC. The running numbers will not: without a graphics card, graphics memory
+counts as the program's own. Processor use when idle isn't compared, because a Wine quirk keeps waking the Rust app.
