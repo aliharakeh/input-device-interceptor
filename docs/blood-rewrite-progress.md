@@ -16,7 +16,7 @@ verified and how, and open issues.
 - Installed Blood 0.0.25 on Linux. A Windows build of the same version is published.
 - A `ui` window with a Win32 import (`GetTickCount`) passes `blood check` and generates Windows x86-64 code.
 - **Open:** nothing has been linked or run on Windows. Run `tools/Build-Blood.ps1` there, start
-  `blood/target/InputDeviceInterceptor.exe`, and answer the questions listed under Phase 0 in the plan.
+  `blood/target/windows/InputDeviceInterceptor.exe`, and answer the questions listed under Phase 0 in the plan.
 - Blood's packages have no tray icon support, so the tray will be our own Win32 code.
 
 ## Phase 1: scaffold

@@ -52,7 +52,11 @@ jobs:
           persist-credentials: false
 
       - name: Install Clang, libraries and a software Vulkan driver
+        timeout-minutes: 8
         run: |
+          # A mirror that stalls is given up on and tried again.
+          printf 'Acquire::Retries "4";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' |
+            sudo tee /etc/apt/apt.conf.d/99-retry >/dev/null
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends clang-19 lld-19 \
             libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
@@ -180,7 +184,7 @@ jobs:
 
       - name: Start the app
         run: |
-          $app = Start-Process blood/target/InputDeviceInterceptor.exe -ArgumentList '--demo' -PassThru
+          $app = Start-Process blood/target/windows/InputDeviceInterceptor.exe -ArgumentList '--demo' -PassThru
           $null = $app.Handle
           foreach ($i in 1..30) {
             Start-Sleep 1
@@ -210,14 +214,18 @@ jobs:
 
       - name: Check that the program needs nothing installed
         run: |
-          $needs = dumpbin /nologo /dependents blood/target/InputDeviceInterceptor.exe | Select-String '^\s+\S+\.dll$'
-          $needs
-          if ($needs -match 'vcruntime|msvcp|ucrtbased') { throw 'It needs the Visual C++ runtime.' }
+          $needs = dumpbin /nologo /dependents blood/target/windows/InputDeviceInterceptor.exe |
+            Where-Object { $_ -match '^\s+(\S+\.dll)$' } | ForEach-Object { $Matches[1] }
+          if (-not $needs) { throw 'dumpbin listed no libraries.' }
+          "$needs"
+          # The C++ runtime isn't part of Windows, so it has to be in the folder.
+          $missing = $needs | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|ucrtbased)' -and -not (Test-Path "blood/target/windows/$_") }
+          if ($missing) { throw "These libraries aren't shipped: $missing" }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: input-device-interceptor-windows-x86_64
-          path: blood/target/InputDeviceInterceptor.exe
+          path: blood/target/windows/
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
