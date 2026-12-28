@@ -125,3 +125,26 @@ libraries and run in Wine 9 with a software graphics driver.
 
 Build times and sizes should carry over to a PC. The running numbers will not: without a graphics card, graphics memory
 counts as the program's own. Processor use when idle isn't compared, because a Wine quirk keeps waking the Rust app.
+
+## Memory
+
+A hidden window doesn't exist: hiding closes it and frees its graphics device and textures, and showing it opens a new one
+with the same size, place and maximized state (on Linux the window manager chooses the place). Started hidden, the app
+opens no window at all. What the window alone remembers, such as how far a list was scrolled, is lost. Mappings don't
+notice; they run on the input thread.
+
+`tools/Test-BloodTray.ps1` checks this in every build. On Windows Server 2025 with software graphics:
+
+| | In use | Reserved |
+|---|---|---|
+| Window open | 110 MB | 143 MB |
+| Hidden | 5 MB | 67 MB, then steady at about 82 MB |
+| Started hidden | 10 MB | 9 MB |
+| Until the window is back | about 0.1 s | |
+
+Hidden used to need as much as open. The rest of the reserved memory belongs to the graphics driver, which stays loaded,
+so a PC with a graphics card will differ.
+
+With the window open, ClearType takes 49 MB of the 110: Blood keeps three copies of a large glyph texture for it.
+`BLOOD_UI_CLEARTYPE=0` turns it off, for slightly softer text. The app leaves it to Windows' setting, as the Rust app
+does. Smaller interface buffers and a more compact event list were tried and saved next to nothing.
