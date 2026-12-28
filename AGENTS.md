@@ -4,9 +4,8 @@ This is an app for Windows and Linux written in [Blood](https://github.com/anoma
 commands from the repository root unless told otherwise.
 
 Workspace: `blood/core` = `idi.core` (pure logic), `blood/platform` = `idi.platform` (everything that talks to the
-system), `blood/app` = `idi.app` (UI). Design notes are in `docs/blood-rewrite-plan.md`, and
-`docs/blood-rewrite-progress.md` says what is verified and what is missing: keep both up to date. The app replaced one in
-Rust, whose history is in `docs/rust-rewrite-plan.md` and `docs/rust-rewrite-progress.md`; its code is in the Git history.
+system), `blood/app` = `idi.app` (UI). `docs/design.md` has the rules for changing it, how it works, what is tested
+and the known gaps: keep it up to date.
 
 Code for one system lives in `blood/platform/linux_*` or `windows_*` files; everything else must work on both.
 

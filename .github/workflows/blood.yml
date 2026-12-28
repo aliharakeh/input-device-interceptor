@@ -288,7 +288,7 @@ jobs:
 
           **Linux** (as new as Ubuntu 24.04, with a Vulkan driver): unpack \`input-device-interceptor-linux-x86_64.tar.gz\` and start \`input-device-interceptor\`. The [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#access-to-input-devices-on-linux) says how to allow it to read input devices.
 
-          What is tested and what is missing: [progress report](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/blood-rewrite-progress.md).
+          What is tested and what is missing: [design and status](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/design.md).
           EOF
           # Someone who made the tag on GitHub's Releases page has made the release already.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

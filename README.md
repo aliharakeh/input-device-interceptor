@@ -1,11 +1,11 @@
 # Input Device Interceptor
 
-An app for Windows and Linux for seeing what an input device sends, and changing what it does. It was built for a Bluetooth
-scroller ring (a small ring with buttons and a touch surface), but it works with any keyboard, mouse, media-key,
-touch, gamepad or telephony HID device.
+An app for Windows and Linux for seeing what an input device sends, and changing what it does. It was built for a
+Bluetooth scroller ring (a small ring with buttons and a touch surface), but it works with any keyboard, mouse,
+media-key, touch, gamepad or telephony HID device.
 
 It is written in [Blood](https://github.com/anomalyco/blood). It hasn't been tried with real devices yet:
-[`docs/blood-rewrite-progress.md`](docs/blood-rewrite-progress.md) says what is verified and what is missing.
+[`docs/design.md`](docs/design.md) says how it works, what is tested and what is missing.
 
 ## Features
 
@@ -78,8 +78,8 @@ Bluetooth devices with an audio output have a **Sound** tab, which shows their o
 ## Get the app
 
 **Ready-made programs** are in the [releases](https://github.com/aliharakeh/input-device-interceptor/releases). Newer,
-unreleased ones are in the runs of the ["Builds" workflow](.github/workflows/blood.yml), under Artifacts (sign in to GitHub
-to download them).
+unreleased ones are in the runs of the ["Builds" workflow](.github/workflows/blood.yml), under Artifacts (sign in to
+GitHub to download them).
 
 - Windows: unzip and start `InputDeviceInterceptor.exe`. Keep `vcruntime140.dll` beside it. If an older version is
   running, choose **Quit** in it first. Windows may warn, because the program isn't signed.
@@ -173,9 +173,9 @@ From `blood/`: `blood check`, `blood lint` and `blood test`. In a fresh clone, r
 
 Run `./tools/Test-App.ps1` after a build on Windows for a smoke check of starting hidden, the tray, a second start and
 the memory used (it needs a desktop and uses a temporary settings folder). The app icon is `blood/app/assets/App.ico`;
-regenerate it with `./tools/Generate-Icon.ps1`. The pictures in `docs/ui-screens/` show the design, taken from the
-earlier Rust version.
+regenerate it with `./tools/Generate-Icon.ps1`.
 
-To release a version, set it in `blood/app/package.blood` and in `VERSION` in `blood/app/view_sections.blood`, commit, and
-push a tag: `git tag v0.2.0 && git push origin v0.2.0`, or publish a release with a new tag on GitHub. GitHub Actions tests and builds that commit and creates the
-release, or adds the programs to yours. Versions before 1.0 are marked as pre-releases.
+To release a version, set it in `blood/app/package.blood` and in `VERSION` in `blood/app/view_sections.blood`, commit,
+and push a tag: `git tag v0.2.0 && git push origin v0.2.0`, or publish a release with a new tag on GitHub. GitHub
+Actions tests and builds that commit and creates the release, or adds the programs to yours. Versions before 1.0 are
+marked as pre-releases.
