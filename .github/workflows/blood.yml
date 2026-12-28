@@ -215,7 +215,9 @@ jobs:
           if ($colors.Count -lt 50) { throw 'The window is empty.' }
 
       - name: Hide the app to the tray and back
-        run: tools/Test-BloodTray.ps1
+        run: |
+          tools/Test-BloodTray.ps1
+          tools/Test-BloodTray.ps1 -ClearType -Rounds 2
 
       - name: Check that the program needs nothing installed
         run: |

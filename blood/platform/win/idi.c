@@ -1149,3 +1149,6 @@ void idi_window_restore(void) {
 // Graphics drivers stay loaded after the window is gone. This lets Windows take the pages; those still needed come
 // back by themselves when they are used.
 void idi_release_memory(void) { SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); }
+
+// Blood's renderer follows Windows' own setting unless this variable says no.
+void idi_allow_clear_type(int32_t on) { SetEnvironmentVariableW(L"BLOOD_UI_CLEARTYPE", on ? NULL : L"0"); }

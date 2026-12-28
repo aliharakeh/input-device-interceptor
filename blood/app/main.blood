@@ -307,6 +307,7 @@ priv fn window_loop(
     let size = FIRST_SIZE
     let leaving = false
     while !leaving {
+        idi.platform.Desktop.release_memory()
         leaving = if s.visible {
             shown(mut s, store, input, system, updates, mut next_note, mut size)
         } else {
@@ -315,19 +316,22 @@ priv fn window_loop(
     }
 }
 
-/// Opens the window and runs it until it is hidden, or the app leaves (true).
+/// Opens the window and runs it until it is hidden or has to be opened anew, or the app leaves (true).
 priv fn shown(
     mut s: State, store: idi.core.Store, input: std.sync.Channel<idi.platform.InputCommand>
     system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>
     mut next_note: u64, mut size: ui.app.Size,
 ) -> bool needs { std.sys.Fs, std.sys.Random, ui.WindowHost, idi.platform.Desktop } {
+    // The renderer reads this only when a window opens.
+    let clear_type = s.settings.clear_type
+    idi.platform.Desktop.allow_clear_type(clear_type)
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_idle_wait_ms(WAIT_MS)
     let dark = idi.platform.Desktop.prefers_dark()
     let leaving = false
     let placed = false
-    while !leaving && s.visible {
+    while !leaving && s.visible && s.settings.clear_type == clear_type {
         if !next_turn(mut r, mut s, dark, size, placed) { return true }
         // The first turn made the window without showing it.
         if !placed { idi.platform.Desktop.restore_window(); placed = true; r.wake_now() }
@@ -349,7 +353,6 @@ priv fn hidden(
     system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>
     mut next_note: u64,
 ) -> bool needs { std.sys.Fs, idi.platform.Desktop } {
-    idi.platform.Desktop.release_memory()
     let leaving = false
     while !leaving && !s.visible {
         if updates.recv_timeout(HIDDEN_WAIT_MS * 1_000_000) is .Ok(first) { s.apply(move first) }

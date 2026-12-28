@@ -295,3 +295,10 @@ test "every demo screen lays out" {
         assert v.node_count() > 100
     }
 }
+
+test "ClearType is off until it is switched on, and saved" {
+    let s = idi.app.State.new()
+    assert !s.settings.clear_type
+    provide { std.sys.Random.Live } { s.on(.ToggleClearType) }
+    assert s.settings.clear_type && s.take_effects().find_index({ e => e is .SaveSettings }).is_some()
+}

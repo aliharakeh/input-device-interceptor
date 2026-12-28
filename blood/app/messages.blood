@@ -71,6 +71,7 @@ pub enum Msg {
     ToggleCloseToTray
     ToggleStartMinimized
     ToggleReduceMotion
+    ToggleClearType
     SetTheme { theme: idi.core.Theme }
     UndoDelete
     DismissToast { id: u64 }

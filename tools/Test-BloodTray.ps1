@@ -6,7 +6,9 @@
 #>
 param(
     [string]$Exe = (Join-Path $PSScriptRoot '..\blood\target\windows\InputDeviceInterceptor.exe'),
-    [int]$Rounds = 8
+    [int]$Rounds = 8,
+    # Turn the ClearType setting on.
+    [switch]$ClearType
 )
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
@@ -69,6 +71,10 @@ function Memory([string]$when) {
 
 $appData = Join-Path ([System.IO.Path]::GetTempPath()) ('interceptor-test-' + [guid]::NewGuid())
 New-Item -ItemType Directory $appData | Out-Null
+if ($ClearType) {
+    $folder = New-Item -ItemType Directory (Join-Path $appData 'InputDeviceInterceptor')
+    Set-Content (Join-Path $folder 'settings.json') '{ "ClearType": true }'
+}
 $realAppData = $env:APPDATA
 $env:APPDATA = $appData
 $app = $null
@@ -104,7 +110,7 @@ try {
 }
 finally {
     $env:APPDATA = $realAppData
-    # The settings folder is empty, so nothing is blocked that would have to be given back.
+    # The settings folder has no blocked devices, so nothing is blocked that would have to be given back.
     if ($app -and -not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
     Remove-Item -Recurse -Force $appData -ErrorAction SilentlyContinue
 }

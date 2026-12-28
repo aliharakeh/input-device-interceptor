@@ -167,4 +167,5 @@ pub layer Desktop.Freedesktop: Desktop needs { std.sys.Process, std.sys.Fs, std.
     fn keep_window() {}
     fn restore_window() {}
     fn release_memory() { let _ = std.mem.trim_heap() }
+    fn allow_clear_type(_on: bool) {}
 }

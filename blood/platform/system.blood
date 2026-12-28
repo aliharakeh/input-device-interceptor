@@ -29,6 +29,8 @@ pub service Desktop {
     fn restore_window();
     /// Gives memory back that nothing uses once the window is gone.
     fn release_memory();
+    /// Whether windows opened from now on may sharpen text the way Windows is set to.
+    fn allow_clear_type(on: bool);
 }
 
 pub const BLUETOOTH_INTERVAL_MS: u64 = 3000

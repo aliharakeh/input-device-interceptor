@@ -158,6 +158,8 @@ Open **Settings** at the bottom of the sidebar:
 - **Start minimized** opens the app hidden in the tray every time, not only when you sign in.
 - **Graphics card** chooses the GPU that draws the window, after a restart. The Blood version doesn't have it.
 - **Theme** follows the system or is always light or dark. **Reduce motion** turns animations off.
+- **Sharper text (ClearType)**, only in the Blood version on Windows, is off by default because it takes about 50 MB more
+  memory while the window is open. The window reopens in place when you switch it.
 - **Quit**, here or in the tray menu, exits completely and stops mappings. Touch is restored on exit; each device's
   blocking preference is kept for next time.
 

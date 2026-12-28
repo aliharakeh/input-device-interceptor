@@ -665,6 +665,7 @@ pub fn State.on(mut s: State, move msg: Msg) needs { std.sys.Random } {
         .ToggleCloseToTray => { s.settings.close_to_tray = !s.settings.close_to_tray; s.effects.push(.SaveSettings) }
         .ToggleStartMinimized => { s.settings.start_minimized = !s.settings.start_minimized; s.effects.push(.SaveSettings) }
         .ToggleReduceMotion => { s.settings.reduce_motion = !s.settings.reduce_motion; s.effects.push(.SaveSettings) }
+        .ToggleClearType => { s.settings.clear_type = !s.settings.clear_type; s.effects.push(.SaveSettings) }
         .SetTheme { theme } => { s.settings.theme = theme; s.effects.push(.SaveSettings) }
         .UndoDelete => s.undo_delete()
         .DismissToast { id } => s.toasts.retain { t => t.id != id }

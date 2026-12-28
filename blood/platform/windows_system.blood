@@ -92,4 +92,5 @@ pub layer Desktop.Windows: Desktop needs { WinShim, std.sys.Process } {
         let _ = std.mem.trim_heap()
         WinShim.release_memory()
     }
+    fn allow_clear_type(on: bool) { WinShim.allow_clear_type(if on { 1 } else { 0 }) }
 }

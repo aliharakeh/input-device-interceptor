@@ -145,6 +145,9 @@ notice; they run on the input thread.
 Hidden used to need as much as open. The rest of the reserved memory belongs to the graphics driver, which stays loaded,
 so a PC with a graphics card will differ.
 
-With the window open, ClearType takes 49 MB of the 110: Blood keeps three copies of a large glyph texture for it.
-`BLOOD_UI_CLEARTYPE=0` turns it off, for slightly softer text. The app leaves it to Windows' setting, as the Rust app
-does. Smaller interface buffers and a more compact event list were tried and saved next to nothing.
+The table was measured with ClearType on. ClearType takes 49 MB of the 110, because Blood keeps three copies of a large
+glyph texture for it, so it is off unless the user turns on **Sharper text (ClearType)** in the settings: about 65 MB in
+use with the window open. Text is then slightly softer than in the Rust app, which uses ClearType. Switching it reopens
+the window, because the renderer frees those textures only then.
+
+Smaller interface buffers and a more compact event list were tried and saved next to nothing.

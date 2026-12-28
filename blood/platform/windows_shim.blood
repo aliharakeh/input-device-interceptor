@@ -161,6 +161,8 @@ pub shareable extern service WinShim {
     fn window_restore() = "idi_window_restore";
     @target(os: "windows")
     fn release_memory() = "idi_release_memory";
+    @target(os: "windows")
+    fn allow_clear_type(on: i32) = "idi_allow_clear_type";
 }
 
 /// The `Record` head in `win/idi.c`.

@@ -456,6 +456,13 @@ priv fn settings_body(s: State, mut v: ui.View<Msg>, p: Palette) {
         mut v, p, "motion", "Reduce motion", "Static poses instead of springs and pulses.", Toggle { on: c.reduce_motion }
         .ToggleReduceMotion,
     )
+    if windows {
+        setting(
+            mut v, p, "cleartype", "Sharper text (ClearType)"
+            "Uses about 50 MB more memory while the window is open. The window reopens to switch.", Toggle { on: c.clear_type }
+            .ToggleClearType,
+        )
+    }
     v.col("about", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
         say(mut v, "title", "About", title_font(), p.text)
         v.row("version", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>

@@ -78,6 +78,8 @@ pub struct AppSettings {
     /// Open hidden in the tray on every start, not only when started with Windows.
     pub start_minimized: bool = false
     pub gpu: GpuChoice = .Auto
+    /// Windows' text sharpening, off because it takes about 50 MB while the window is open.
+    pub clear_type: bool = false
 }
 
 // ---------------------------------------------------------------------------------------------- file forms
@@ -113,6 +115,8 @@ priv struct SettingsJson {
     start_minimized: Option<bool> = .None
     @std.Json(omit_empty)
     gpu: Option<LooseText> = .None
+    @std.Json(omit_empty)
+    clear_type: Option<bool> = .None
 }
 
 /// `MappingRule` as saved.
@@ -188,6 +192,7 @@ pub fn settings_to_json(s: AppSettings) -> str {
         hidden_devices: s.hidden_devices.clone()
         start_minimized: if s.start_minimized { .Some(true) } else { .None }
         gpu: if s.gpu == .Auto { .None } else { .Some(LooseText { text: s.gpu.to_text() }) }
+        clear_type: if s.clear_type { .Some(true) } else { .None }
     })
 }
 
@@ -202,6 +207,7 @@ pub fn settings_from_json(text: str) -> AppSettings fails { std.json.Bad } {
         hidden_devices: s.hidden_devices.clone()
         start_minimized: s.start_minimized ?? false
         gpu: if s.gpu is .Some(g) { GpuChoice.from_text(g.text) } else { .Auto }
+        clear_type: s.clear_type ?? false
     }
 }
 

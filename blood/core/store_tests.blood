@@ -151,14 +151,15 @@ test "settings files" {
     assert !idi.core.settings_from_json("\u{feff}{\"CloseToTray\": false}")?.close_to_tray
 }
 
-test "GPU choice and start minimized" {
+test "GPU choice, start minimized and ClearType" {
     let choices: Vec<idi.core.GpuChoice> = [.Auto, .LowPower, .HighPerformance, .Adapter { name: "NVIDIA GeForce RTX 4070" }]
     for g in choices { assert idi.core.GpuChoice.from_text(g.to_text()) == g }
     assert idi.core.GpuChoice.from_text("Adapter:  ") == .Auto
     assert idi.core.GpuChoice.from_text("nonsense") == .Auto
-    let s = idi.core.AppSettings { start_minimized: true, gpu: .HighPerformance }
+    let s = idi.core.AppSettings { start_minimized: true, gpu: .HighPerformance, clear_type: true }
     let json = idi.core.settings_to_json(s)
     assert json.contains("\"StartMinimized\": true") && json.contains("\"Gpu\": \"HighPerformance\"")
+    assert json.contains("\"ClearType\": true")
     assert idi.core.settings_from_json(json)? == s
 }
 
