@@ -6,7 +6,7 @@
 #>
 param(
     [string]$Exe = (Join-Path $PSScriptRoot '..\blood\target\windows\InputDeviceInterceptor.exe'),
-    [int]$Rounds = 8,
+    [ValidateRange(3, 100)][int]$Rounds = 8,
     # Turn the ClearType setting on.
     [switch]$ClearType
 )
@@ -90,12 +90,13 @@ try {
     [BloodApp]::Move($app.Id)
     Start-Sleep 1
     $place = [BloodApp]::Place($app.Id)
-    $first = $null
+    $second = $null
     foreach ($i in 1..$Rounds) {
         [BloodApp]::Close($app.Id)
         if (-not (Wait-For { -not (Visible) })) { throw 'FAIL: Closing hides the window' }
         $hidden = Memory "hidden, round $i"
-        if ($i -eq 1) { $first = $hidden }
+        # The driver keeps a little more from the second window on, once.
+        if ($i -eq 2) { $second = $hidden }
         $clock = [Diagnostics.Stopwatch]::StartNew()
         [BloodApp]::ClickTray()
         if (-not (Wait-For { Visible })) { throw 'FAIL: The window comes back' }
@@ -106,7 +107,7 @@ try {
     }
     Check $true 'Closing hides the window, and it comes back where it was'
     Check ($hidden.reserved -lt $open.reserved * 0.75 -and $hidden.used -lt $open.used / 2) 'Hiding frees memory'
-    Check ($hidden.reserved -lt $first.reserved + 5 * $Rounds) 'Hiding again and again needs no more memory'
+    Check ($hidden.reserved -lt $second.reserved + 2 * ($Rounds - 2)) 'Hiding again and again needs no more memory'
 }
 finally {
     $env:APPDATA = $realAppData

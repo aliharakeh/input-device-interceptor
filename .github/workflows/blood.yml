@@ -217,7 +217,7 @@ jobs:
       - name: Hide the app to the tray and back
         run: |
           tools/Test-BloodTray.ps1
-          tools/Test-BloodTray.ps1 -ClearType -Rounds 2
+          tools/Test-BloodTray.ps1 -ClearType -Rounds 4
 
       - name: Check that the program needs nothing installed
         run: |
