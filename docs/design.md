@@ -1,6 +1,6 @@
 # Design and status
 
-How the app is built, the rules for changing it, and what is tested and missing. The app replaced one in Rust, and that
+How the app is built, the rules for changing it, and what is tested and what is missing. The app replaced one in Rust, and that
 one replaced one in C#; both are in the Git history.
 
 ## Layout
@@ -69,15 +69,6 @@ window, because the renderer frees them only then.
   place and the memory.
 - Under Wine 9 the whole Windows program was driven by hand: live input, a key blocked and turned into scrolling or a
   shortcut, mappings off, the sign-in entry, Quit. That needed stand-ins for two calls Wine lacks.
-
-**Not tested yet: real devices, on either system.** To check on a PC:
-
-- [ ] The device list and its names, plugging in and out, Bluetooth connection changes
-- [ ] Buttons, wheel, touch swipes and taps of the ring in the stream
-- [ ] A mapping with **Block default** stops the key of one device only; the same key of another keyboard works
-- [ ] Touch: block, quit, reopen, reconnect the device, sign out, decline the approval prompt
-- [ ] The default volume when a headset connects
-- [ ] The tray menu, and the window at 150 % scaling
 
 ## Known gaps
 

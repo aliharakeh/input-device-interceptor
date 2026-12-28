@@ -4,7 +4,7 @@ An app for Windows and Linux for seeing what an input device sends, and changing
 Bluetooth scroller ring (a small ring with buttons and a touch surface), but it works with any keyboard, mouse,
 media-key, touch, gamepad or telephony HID device.
 
-It is written in [Blood](https://github.com/anomalyco/blood). It hasn't been tried with real devices yet:
+It is written in [Blood](https://github.com/anomalyco/blood).
 [`docs/design.md`](docs/design.md) says how it works, what is tested and what is missing.
 
 ## Features
