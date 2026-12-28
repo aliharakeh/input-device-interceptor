@@ -349,7 +349,7 @@ priv fn hidden(
     system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>
     mut next_note: u64,
 ) -> bool needs { std.sys.Fs, idi.platform.Desktop } {
-    let _ = std.mem.trim_heap()
+    idi.platform.Desktop.release_memory()
     let leaving = false
     while !leaving && !s.visible {
         if updates.recv_timeout(HIDDEN_WAIT_MS * 1_000_000) is .Ok(first) { s.apply(move first) }

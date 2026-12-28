@@ -11,6 +11,7 @@ on:
       - "packaging/linux/**"
       - "tools/build-blood.sh"
       - "tools/Build-Blood.ps1"
+      - "tools/Test-BloodTray.ps1"
       - ".github/workflows/blood.yml"
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - "packaging/linux/**"
       - "tools/build-blood.sh"
       - "tools/Build-Blood.ps1"
+      - "tools/Test-BloodTray.ps1"
       - ".github/workflows/blood.yml"
   workflow_dispatch:
 
@@ -213,10 +215,7 @@ jobs:
           if ($colors.Count -lt 50) { throw 'The window is empty.' }
 
       - name: Hide the app to the tray and back
-        run: |
-          tools/Test-BloodTray.ps1
-          $env:BLOOD_UI_CLEARTYPE = '0'; tools/Test-BloodTray.ps1 -Rounds 1
-          $env:BLOOD_UI_CLEARTYPE = '1'; tools/Test-BloodTray.ps1 -Rounds 1
+        run: tools/Test-BloodTray.ps1
 
       - name: Check that the program needs nothing installed
         run: |

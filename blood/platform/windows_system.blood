@@ -88,4 +88,8 @@ pub layer Desktop.Windows: Desktop needs { WinShim, std.sys.Process } {
     fn prefers_dark() -> bool { WinShim.prefers_dark() != 0 }
     fn keep_window() { WinShim.window_keep() }
     fn restore_window() { WinShim.window_restore() }
+    fn release_memory() {
+        let _ = std.mem.trim_heap()
+        WinShim.release_memory()
+    }
 }

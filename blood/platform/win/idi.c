@@ -1145,3 +1145,7 @@ void idi_window_restore(void) {
     next.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_HIDE;
     SetWindowPlacement(window, &next);
 }
+
+// Graphics drivers stay loaded after the window is gone. This lets Windows take the pages; those still needed come
+// back by themselves when they are used.
+void idi_release_memory(void) { SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1); }

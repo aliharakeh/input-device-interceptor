@@ -159,6 +159,8 @@ pub shareable extern service WinShim {
     fn window_keep() = "idi_window_keep";
     @target(os: "windows")
     fn window_restore() = "idi_window_restore";
+    @target(os: "windows")
+    fn release_memory() = "idi_release_memory";
 }
 
 /// The `Record` head in `win/idi.c`.

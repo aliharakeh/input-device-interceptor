@@ -64,7 +64,7 @@ function Memory([string]$when) {
     Start-Sleep 2
     $app.Refresh()
     Write-Host ('MEMORY {0}: {1:n1} MB in use, {2:n1} MB reserved' -f $when, ($app.WorkingSet64 / 1MB), ($app.PrivateMemorySize64 / 1MB))
-    return $app.PrivateMemorySize64 / 1MB
+    return @{ used = $app.WorkingSet64 / 1MB; reserved = $app.PrivateMemorySize64 / 1MB }
 }
 
 $appData = Join-Path ([System.IO.Path]::GetTempPath()) ('interceptor-test-' + [guid]::NewGuid())
@@ -80,11 +80,11 @@ try {
     [BloodApp]::ClickTray()
     Check (Wait-For { Visible }) 'A click on the tray icon opens the window'
     $open = Memory 'window open'
-    Check ($start -lt $open / 2) 'Without a window it needs less than half the memory'
+    Check ($start.reserved -lt $open.reserved / 2) 'Without a window it needs less than half the memory'
     [BloodApp]::Move($app.Id)
     Start-Sleep 1
     $place = [BloodApp]::Place($app.Id)
-    $first = 0
+    $first = $null
     foreach ($i in 1..$Rounds) {
         [BloodApp]::Close($app.Id)
         if (-not (Wait-For { -not (Visible) })) { throw 'FAIL: Closing hides the window' }
@@ -99,8 +99,8 @@ try {
         if ($now -ne $place) { throw "FAIL: The window was at $place and came back at $now." }
     }
     Check $true 'Closing hides the window, and it comes back where it was'
-    Check ($hidden -lt $open * 0.75) 'Hiding frees memory'
-    Check ($hidden -lt $first + 5 * $Rounds) 'Hiding again and again needs no more memory'
+    Check ($hidden.reserved -lt $open.reserved * 0.75 -and $hidden.used -lt $open.used / 2) 'Hiding frees memory'
+    Check ($hidden.reserved -lt $first.reserved + 5 * $Rounds) 'Hiding again and again needs no more memory'
 }
 finally {
     $env:APPDATA = $realAppData
