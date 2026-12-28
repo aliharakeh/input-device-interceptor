@@ -177,5 +177,5 @@ regenerate it with `./tools/Generate-Icon.ps1`. The pictures in `docs/ui-screens
 earlier Rust version.
 
 To release a version, set it in `blood/app/package.blood` and in `VERSION` in `blood/app/view_sections.blood`, commit, and
-push a tag: `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions tests and builds that commit and creates the
-release; versions before 1.0 are marked as pre-releases.
+push a tag: `git tag v0.2.0 && git push origin v0.2.0`, or publish a release with a new tag on GitHub. GitHub Actions tests and builds that commit and creates the
+release, or adds the programs to yours. Versions before 1.0 are marked as pre-releases.

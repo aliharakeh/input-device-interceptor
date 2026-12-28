@@ -290,6 +290,11 @@ jobs:
 
           What is tested and what is missing: [progress report](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/blood-rewrite-progress.md).
           EOF
+          # Someone who made the tag on GitHub's Releases page has made the release already.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber release/*
+            exit
+          fi
           # Versions before 1.0 are marked as pre-releases.
           early=()
           case "$GITHUB_REF_NAME" in v0.* | *-*) early=(--prerelease) ;; esac
