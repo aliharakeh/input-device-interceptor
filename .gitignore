@@ -1,8 +1,5 @@
-bin/
-obj/
-.vs/
-*.user
 publish/
+# Left behind on disk by the earlier Rust version.
 rust/target/
 blood/target/
 blood/.blood/

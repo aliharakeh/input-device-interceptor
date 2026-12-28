@@ -2,7 +2,7 @@
 
 Rewrite Input Device Interceptor from Rust/Rune to [Blood](https://github.com/anomalyco/blood), **for Windows and
 Linux**. The features and the UI stay the same: `README.md` is the parity checklist, `docs/ui-screens/` shows the
-target UI. The Rust app stays in `rust/` and keeps working until Phase 9 (switchover).
+target UI. The Rust app was removed in Phase 9 (switchover); its code is in the Git history.
 
 The code for both systems is written, and GitHub Actions builds it for both. Next is trying it with real devices.
 
@@ -11,22 +11,21 @@ The code for both systems is written, and GitHub Actions builds it for both. Nex
 Blood 0.0.25, pinned in `blood/workspace.blood`. Blood is before 1.0 and breaks compatibility between releases, and
 its Windows support is experimental, so upgrade the pin on purpose and in a commit of its own.
 
-On Linux, install what `tools/build-blood.sh` lists. On Windows, install:
+On Linux, install what `tools/build-linux.sh` lists. On Windows, install:
 
 - LLVM (Clang 16 or newer, with `lld-link`) and Visual Studio Build Tools (C++ desktop workload, Windows SDK)
 - Blood, with `tools/install/install.ps1 -Version 0.0.25` from its repository
 
 ## Ground rules for every phase
 
-- The Blood workspace lives in `blood/`. Do not change `rust/` before Phase 9.
-- Until Phase 9, Blood builds go to `blood/target/` (`tools/Build-Blood.ps1`), never to `publish/`.
+- The Blood workspace lives in `blood/`. `tools/Build.ps1` builds the app for Windows into `publish/`.
 - `idi.core` has no system and no UI dependency. `idi.platform` holds every system call. Only `idi.app` depends on
   `ui`.
 - In `idi.platform`, `linux_*` and `windows_*` files belong to one system; the rest is shared. Each system sits behind
   services, so both engines are tested with fakes on any machine. `app/main.blood` is the only place that chooses.
 - The core asks the outside world through services (`HidParser`, `TouchDriver`, `std.sys.Fs`); the platform
   provides the real layers and tests provide fakes.
-- The JSON files in `%APPDATA%\InputDeviceInterceptor\` stay readable and writable by both apps.
+- The JSON files in `%APPDATA%\InputDeviceInterceptor\` keep the format of the earlier apps.
 - From `blood/`, `blood check`, `blood lint` and `blood test` must pass with no findings.
 - C or C++ is allowed only where Blood cannot express the call, in `blood/platform/win/idi.c`, which only
   carries data; decisions stay in Blood.
@@ -85,13 +84,13 @@ blood/
 | 6 | Touch blocking | written, try with devices | written, try with devices |
 | 7 | Default volume (no GPU choice: see the report) | written, try with devices | written, try with devices |
 | 8 | Theme, views, tray, settings | done | works in Wine, try on a PC |
-| 9 | Parity and switchover | after the above | after the above |
+| 9 | Parity and switchover | done, before trying devices | done, before trying devices |
 
 The sections below are the original descriptions for Windows. Their **checks** still have to be done there.
 
 ### 0. Toolchain and spike
 Install Blood; prove that a `ui` window plus a Win32 import type-checks and generates Windows code. **Gate:**
-`tools/Build-Blood.ps1` links on Windows and the window opens, reacts to the switch and closes. If it does not, stop
+`tools/Build.ps1` links on Windows and the window opens, reacts to the switch and closes. If it does not, stop
 and settle that before Phase 3. Blood's own Windows guide says its `ui` package has not been re-run on Windows since
 the compiler's store was rewritten.
 
@@ -99,7 +98,7 @@ Also answer here, because Phase 8 depends on them: can the close button hide the
 a second thread wake the UI; does a 2000-row list stay smooth with inserts at the top.
 
 ### 1. Scaffold
-Workspace, `idi.core`, `idi.app` with icon and version info, `tools/Build-Blood.ps1`, ignore rules, AGENTS.md section.
+Workspace, `idi.core`, `idi.app` with icon and version info, `tools/Build.ps1`, ignore rules, AGENTS.md section.
 
 ### 2. Core
 Port `rust/crates/core` with its tests: key and usage tables, triggers, text, GUIDs, device and event model, naming,
@@ -141,9 +140,10 @@ close-to-tray, single instance, start with Windows (`--startup`), light and dark
 screen beside `docs/ui-screens/`, at 100 % and 150 %.
 
 ### 9. Parity and switchover
-Go through `README.md` beside the Rust app. Then `tools/Build.ps1` builds the Blood app to
-`publish/InputDeviceInterceptor.exe` (the same path keeps HidHide's allowed app and the Run key valid), README and
-AGENTS.md are updated, and `rust/` is removed. The removal is a separate commit, made only after approval.
+As built: done at the user's request before the app was tried with real devices. Originally planned: go through
+`README.md` beside the Rust app. Then `tools/Build.ps1` builds the Blood app to `publish/InputDeviceInterceptor.exe`
+(the same path keeps HidHide's allowed app and the Run key valid), README and AGENTS.md are updated, and `rust/` is
+removed. The removal is a separate commit, made only after approval.
 
 ## Risks
 

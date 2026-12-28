@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Blood version of the app for Linux into blood/target/linux/: the program and libwgpu_native.so, which
+# Builds the app for Linux into blood/target/linux/: the program and libwgpu_native.so, which
 # must stay beside each other. Copy that folder to install it.
 #
 # Needs Blood 0.0.25, Clang 19 or newer, wgpu-native v29, and the development packages for Wayland, XCB, xkbcommon,

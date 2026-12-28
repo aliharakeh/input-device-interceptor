@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-  Generates rust/app/assets/App.ico (embedded in the exe and used by the tray): a graphite rounded square, a ring outline and a mint (#3EE6C1) pulse.
+  Generates blood/app/assets/App.ico (embedded in the exe and used by the tray): a graphite rounded square, a ring outline and a mint (#3EE6C1) pulse.
   Sizes 16, 24, 32, 48, 64, 128 and 256, PNG-compressed.
 #>
 Add-Type -AssemblyName System.Drawing
-$out = Join-Path $PSScriptRoot '..\rust\app\assets\App.ico'
+$out = Join-Path $PSScriptRoot '..\blood\app\assets\App.ico'
 $sizes = 16, 24, 32, 48, 64, 128, 256
 
 function New-Frame([int]$n) {

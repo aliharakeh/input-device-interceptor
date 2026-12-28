@@ -1,7 +1,7 @@
-name: Blood builds
+name: Builds
 
-# Checks, tests and builds the Blood version of the app (blood/) for Linux and Windows, starts it once on each, and
-# keeps the results as artifacts of the run. The Rust app in rust/ isn't built here.
+# Checks, tests and builds the app for Linux and Windows, starts it on each, and keeps the results as artifacts of the
+# run.
 
 on:
   push:
@@ -9,17 +9,17 @@ on:
     paths:
       - "blood/**"
       - "packaging/linux/**"
-      - "tools/build-blood.sh"
-      - "tools/Build-Blood.ps1"
-      - "tools/Test-BloodTray.ps1"
+      - "tools/build-linux.sh"
+      - "tools/Build.ps1"
+      - "tools/Test-App.ps1"
       - ".github/workflows/blood.yml"
   pull_request:
     paths:
       - "blood/**"
       - "packaging/linux/**"
-      - "tools/build-blood.sh"
-      - "tools/Build-Blood.ps1"
-      - "tools/Test-BloodTray.ps1"
+      - "tools/build-linux.sh"
+      - "tools/Build.ps1"
+      - "tools/Test-App.ps1"
       - ".github/workflows/blood.yml"
   workflow_dispatch:
 
@@ -79,7 +79,7 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
       - name: Check, test and build
-        run: tools/build-blood.sh
+        run: tools/build-linux.sh
 
       - name: Lint
         working-directory: blood
@@ -182,11 +182,11 @@ jobs:
 
       - name: Check, test and build
         if: success() || failure()
-        run: tools/Build-Blood.ps1
+        run: tools/Build.ps1
 
       - name: Start the app
         run: |
-          $app = Start-Process blood/target/windows/InputDeviceInterceptor.exe -ArgumentList '--demo' -PassThru
+          $app = Start-Process publish/InputDeviceInterceptor.exe -ArgumentList '--demo' -PassThru
           $null = $app.Handle
           foreach ($i in 1..30) {
             Start-Sleep 1
@@ -216,23 +216,23 @@ jobs:
 
       - name: Hide the app to the tray and back
         run: |
-          tools/Test-BloodTray.ps1
-          tools/Test-BloodTray.ps1 -ClearType -Rounds 4
+          tools/Test-App.ps1
+          tools/Test-App.ps1 -ClearType -Rounds 4
 
       - name: Check that the program needs nothing installed
         run: |
-          $needs = dumpbin /nologo /dependents blood/target/windows/InputDeviceInterceptor.exe |
+          $needs = dumpbin /nologo /dependents publish/InputDeviceInterceptor.exe |
             Where-Object { $_ -match '^\s+(\S+\.dll)$' } | ForEach-Object { $Matches[1] }
           if (-not $needs) { throw 'dumpbin listed no libraries.' }
           "$needs"
           # The C++ runtime isn't part of Windows, so it has to be in the folder.
-          $missing = $needs | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|ucrtbased)' -and -not (Test-Path "blood/target/windows/$_") }
+          $missing = $needs | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|ucrtbased)' -and -not (Test-Path "publish/$_") }
           if ($missing) { throw "These libraries aren't shipped: $missing" }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: input-device-interceptor-windows-x86_64
-          path: blood/target/windows/
+          path: publish/
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

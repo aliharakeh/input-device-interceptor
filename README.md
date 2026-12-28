@@ -1,11 +1,11 @@
 # Input Device Interceptor
 
-A Windows app for seeing what an input device sends, and changing what it does. It was built for a Bluetooth
+An app for Windows and Linux for seeing what an input device sends, and changing what it does. It was built for a Bluetooth
 scroller ring (a small ring with buttons and a touch surface), but it works with any keyboard, mouse, media-key,
 touch, gamepad or telephony HID device.
 
-The app in `rust/` is the one to use. A rewrite in Blood that also runs on Linux is in `blood/` and still being tested:
-see [Blood version](#blood-version-linux-and-windows-in-progress).
+It is written in [Blood](https://github.com/anomalyco/blood). It hasn't been tried with real devices yet:
+[`docs/blood-rewrite-progress.md`](docs/blood-rewrite-progress.md) says what is verified and what is missing.
 
 ## Features
 
@@ -47,7 +47,7 @@ window isn't focused.
   the mapped device is blocked; the same key from your normal keyboard still works.
 - A mapping can target a whole Bluetooth device or a single input collection.
 - **Remap this** (on the signal card) creates a mapping for whatever you just pressed or swiped. **Add mapping**
-  creates one from a searchable list of triggers. Shortcuts are recorded by pressing the combination.
+  creates one from a searchable list of triggers. A shortcut is put together from modifier buttons and a list of keys.
 - **Mappings** in the sidebar turns every mapping off at once without deleting them. It is on again after a restart.
 
 ### Touch blocking
@@ -75,45 +75,39 @@ Bluetooth devices with an audio output have a **Sound** tab, which shows their o
   device connects.
 - **Apply now** sets it at once. **Use current volume** saves the volume the device has now.
 
-## Requirements
+## Get the app
 
-- Windows 10 (version 2004) or later
-- The [Microsoft Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most PCs already have
-- [Rust](https://rustup.rs) (stable, MSVC toolchain) to build
-- [HidHide](https://github.com/nefarius/HidHide/releases/latest), only for touch blocking
+**Ready-made programs** are in the runs of the ["Builds" workflow](.github/workflows/blood.yml), under Artifacts (sign in
+to GitHub to download them):
 
-## Build and run
+- Windows: unzip and start `InputDeviceInterceptor.exe`. Keep `vcruntime140.dll` beside it. If an older version is
+  running, choose **Quit** in it first. Windows may warn, because the program isn't signed.
+- Linux: unpack the `.tar.gz` and start `input-device-interceptor`.
 
-Build from the repository root on Windows. The runnable app always goes in `publish/`:
+Add `--demo` to look around with made-up devices, without touching real ones.
+
+**Requirements**
+
+- Windows 10 (version 2004) or later. [HidHide](https://github.com/nefarius/HidHide/releases/latest) only for touch
+  blocking.
+- Or Linux as new as Ubuntu 24.04, with a Vulkan driver.
+
+### Build it on Windows
+
+Install Blood 0.0.25, LLVM and the Visual Studio C++ Build Tools with a Windows SDK. Then, from the repository root:
 
 ```powershell
 ./tools/Build.ps1
 .\publish\InputDeviceInterceptor.exe
 ```
 
-The exe is the only file (fonts and icon are embedded). Use `publish/InputDeviceInterceptor.exe` for shortcuts
-and startup registration. Quit the running app through its **Quit** button or tray menu before rebuilding if the
-executable is locked. A release build takes a few minutes.
+The runnable app always goes in `publish/`: use `publish/InputDeviceInterceptor.exe` for shortcuts and startup
+registration. Quit the running app through its **Quit** button or tray menu before rebuilding.
 
-Checks (from `rust/`): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+A program you build needs a processor with AVX2. Set the environment variable `BLOOD_CPU` to `x86-64` before building to
+run it on older ones, as the ready-made programs do.
 
-## Blood version: Linux and Windows (in progress)
-
-The rewrite in [Blood](https://github.com/anomalyco/blood) has the same screens and uses the same settings files. It
-hasn't been tried with real devices yet; [`docs/blood-rewrite-progress.md`](docs/blood-rewrite-progress.md) says what is
-verified and what is missing.
-
-**Ready-made builds** are in the runs of the ["Blood builds" workflow](.github/workflows/blood.yml), under Artifacts
-(sign in to GitHub to download them):
-
-- Linux: unpack the `.tar.gz` and start `input-device-interceptor`. It needs a Vulkan driver, and a distribution at
-  least as new as Ubuntu 24.04.
-- Windows: unzip and start `InputDeviceInterceptor.exe`. Keep `vcruntime140.dll` beside it. Quit the Rust app first,
-  because both use the same settings.
-
-Add `--demo` to look around with made-up devices, without touching real ones.
-
-### Build it
+### Build it on Linux
 
 On Debian or Ubuntu, install Blood 0.0.25, download `wgpu-linux-x86_64-release.zip` of
 [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases), and run:
@@ -122,13 +116,10 @@ On Debian or Ubuntu, install Blood 0.0.25, download `wgpu-linux-x86_64-release.z
 sudo apt install clang-19 lld-19 libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
     libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev
 sudo unzip wgpu-linux-x86_64-release.zip 'include/*' 'lib/*' -d /usr/local
-tools/build-blood.sh
+tools/build-linux.sh
 ```
 
 The result is the folder `blood/target/linux/`.
-
-On Windows, install Blood 0.0.25, LLVM and the Visual Studio C++ Build Tools with a Windows SDK, and run
-`./tools/Build-Blood.ps1`. The result is the folder `blood/target/windows/`.
 
 ### Access to input devices on Linux
 
@@ -156,9 +147,8 @@ Open **Settings** at the bottom of the sidebar:
 - **Close to tray** is on by default: closing the window keeps the app and its mappings running. Click the tray icon,
   or right-click it and choose **Open**, to return. With it off, closing the window quits.
 - **Start minimized** opens the app hidden in the tray every time, not only when you sign in.
-- **Graphics card** chooses the GPU that draws the window, after a restart. The Blood version doesn't have it.
 - **Theme** follows the system or is always light or dark. **Reduce motion** turns animations off.
-- **Sharper text (ClearType)**, only in the Blood version on Windows, is off by default because it takes about 50 MB more
+- **Sharper text (ClearType)**, only on Windows, is off by default because it takes about 50 MB more
   memory while the window is open. The window reopens in place when you switch it.
 - **Quit**, here or in the tray menu, exits completely and stops mappings. Touch is restored on exit; each device's
   blocking preference is kept for next time.
@@ -176,7 +166,11 @@ Preferences save immediately, in `%AppData%\InputDeviceInterceptor\` on Windows 
 Starting at sign-in is stored in your Windows account's registry Run key, or in
 `~/.config/autostart/input-device-interceptor.desktop` on Linux.
 
-The app icon is `rust/app/assets/App.ico`; regenerate it with `./tools/Generate-Icon.ps1`.
-Run `./tools/Test-App.ps1` after a build for a smoke check of tray start, close to tray, single instance and
-Quit (requires an interactive Windows desktop; it uses a temporary settings folder). Touch-session logic is
-covered by `cargo test`. Headless UI screenshots: `docs/ui-screens/`.
+## Development
+
+From `blood/`: `blood check`, `blood lint` and `blood test`. In a fresh clone, run `blood pkg fetch` first.
+
+Run `./tools/Test-App.ps1` after a build on Windows for a smoke check of starting hidden, the tray, a second start and
+the memory used (it needs a desktop and uses a temporary settings folder). The app icon is `blood/app/assets/App.ico`;
+regenerate it with `./tools/Generate-Icon.ps1`. The pictures in `docs/ui-screens/` show the design, taken from the
+earlier Rust version.

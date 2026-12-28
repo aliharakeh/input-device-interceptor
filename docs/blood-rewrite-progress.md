@@ -9,21 +9,21 @@ verified and how, and open issues.
 | 2 Core | Done |
 | 3 to 7 Platform | Written for Linux and Windows; **not tried with real devices on either** |
 | 8 Window | Done on Linux; works in Wine, not yet used on a Windows PC |
-| 9 Switchover | Not started |
+| 9 Switchover | Done, before trying real devices; the Rust app is removed |
 
 ## Phase 0: toolchain and spike
 
 - Installed Blood 0.0.25 on Linux. A Windows build of the same version is published.
 - A `ui` window with a Win32 import (`GetTickCount`) passes `blood check` and generates Windows x86-64 code.
 - The Windows build links, and its window opens and draws, on GitHub's Windows Server 2025 machine. Still to do by hand on
-  Windows: use `blood/target/windows/InputDeviceInterceptor.exe` and answer the questions listed under Phase 0 in the plan.
+  Windows: use `publish/InputDeviceInterceptor.exe` and answer the questions listed under Phase 0 in the plan.
 - Blood's packages have no tray icon support, so the tray is our own Win32 code.
 
 ## Phase 1: scaffold
 
 - `blood/` workspace with `idi.core` and `idi.app`, compiler version and dependencies pinned.
 - `idi.app` opened one window for the Phase 0 gate, with the app's icon and version info. Phase 8 replaced it.
-- `tools/Build-Blood.ps1` checks, tests and builds into `blood/target/windows/`. It puts
+- `tools/Build.ps1` checks, tests and builds; the result now goes to `publish/`. It puts
   `vcruntime140.dll` beside the program, which Blood links and Windows lacks.
 
 ## Phase 2: core
@@ -93,8 +93,7 @@ processor time when idle.
 
 Gaps against the Rust app:
 
-- **No GPU choice.** Blood's `ui` can't select an adapter. The saved setting is kept but unused. Decide before Phase 9
-  whether to drop the feature.
+- **No GPU choice.** Blood's `ui` can't select an adapter. The saved setting is kept but unused.
 - **No tray icon on Linux.** Closing hides the window; starting the app again shows it.
 - A shortcut is chosen with modifier buttons and a key list instead of being recorded.
 - The stream draws the newest 200 matching rows. Search and Copy cover all kept rows.
@@ -133,7 +132,7 @@ with the same size, place and maximized state (on Linux the window manager choos
 opens no window at all. What the window alone remembers, such as how far a list was scrolled, is lost. Mappings don't
 notice; they run on the input thread.
 
-`tools/Test-BloodTray.ps1` checks this in every build. On Windows Server 2025 with software graphics:
+`tools/Test-App.ps1` checks this in every build. On Windows Server 2025 with software graphics:
 
 | | In use | Reserved |
 |---|---|---|
@@ -151,3 +150,11 @@ use with the window open, and 36 MB reserved while hidden. Text is then slightly
 the window, because the renderer frees those textures only then.
 
 Smaller interface buffers and a more compact event list were tried and saved next to nothing.
+
+## Phase 9: switchover
+
+`tools/Build.ps1` now builds this app to `publish/InputDeviceInterceptor.exe`, where the Rust app was. HidHide's allowed
+app, the sign-in entry, the settings folder and its files stay valid. `rust/` is deleted; the last commit with it is the
+parent of its removal, and `master` had it at `339dd47`.
+
+The gaps listed under Phase 8 remain, and trying real devices is still to do.
