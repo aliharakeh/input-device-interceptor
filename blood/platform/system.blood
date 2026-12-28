@@ -23,6 +23,10 @@ pub service Desktop {
     fn open_url(url: str) -> bool;
     /// Whether the desktop asks for dark windows; true where it doesn't say.
     fn prefers_dark() -> bool;
+    /// Remembers where this thread's window is, before it is closed to save memory.
+    fn keep_window();
+    /// Puts this thread's new, still hidden window where the last one was.
+    fn restore_window();
 }
 
 pub const BLUETOOTH_INTERVAL_MS: u64 = 3000

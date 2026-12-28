@@ -40,6 +40,7 @@ const TITLE: str = "Input Device Interceptor"
 const WAIT_MS: u64 = 40
 const HIDDEN_WAIT_MS: u64 = 250
 const NOTE_INTERVAL_MS: u64 = 500
+const FIRST_SIZE: ui.app.Size = ui.app.Size { w: 1180.0, h: 780.0 }
 
 priv fn clock_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
 
@@ -126,13 +127,13 @@ priv fn claim() -> Claim needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
 priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, dark: bool) {
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, dark: bool, size: ui.app.Size, placed: bool) {
     sh.window_with(.Main, TITLE, ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size { w: 1180.0, h: 780.0 }
+            initial_size: size
             min: .Some(ui.app.Size { w: 900.0, h: 600.0 })
             close: .Ask
-            visible: s.visible
+            visible: s.visible && placed
         }
         theme: Palette.of(s.is_dark(dark)).kit()
         motion: if s.settings.reduce_motion { .Reduced } else { .Full }
@@ -151,7 +152,7 @@ priv fn run_demo(o: Options) -> u8 needs { std.sys.Random, ui.WindowHost } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_idle_wait_ms(WAIT_MS)
-    while next_turn(mut r, mut s, true) {
+    while next_turn(mut r, mut s, true, FIRST_SIZE, true) {
         if advance(mut s) { r.invalidate_all() }
         for e in s.take_effects() {
             if e is .Copy { text } { copy(mut r, text) }
@@ -161,10 +162,12 @@ priv fn run_demo(o: Options) -> u8 needs { std.sys.Random, ui.WindowHost } {
     0
 }
 
-priv fn next_turn(mut r: ui.app.Runner<Win, Msg>, mut s: State, dark: bool) -> bool needs { ui.WindowHost, std.sys.Random } {
+priv fn next_turn(
+    mut r: ui.app.Runner<Win, Msg>, mut s: State, dark: bool, size: ui.app.Size, placed: bool,
+) -> bool needs { ui.WindowHost, std.sys.Random } {
     r.next(
         mut s
-        |s, mut sh| shell(s, mut sh, dark)
+        |s, mut sh| shell(s, mut sh, dark, size, placed)
         |_w, s, mut v| draw(s, mut v, dark)
         |mut s, move m, mut _c| s.on(move m)
     )
@@ -294,43 +297,99 @@ priv fn run_on_windows(o: Options, store: idi.core.Store) needs {
     std.sync.Channel.release(move news)
 }
 
-/// Runs the window until the app may leave: after `Quit`, once the input thread has given every device back.
+/// Runs until the app may leave: after `Quit`, once the input thread has given every device back. While the window is
+/// hidden it doesn't exist, which frees the graphics device and everything drawn with it.
 priv fn window_loop(
     mut s: State, store: idi.core.Store, input: std.sync.Channel<idi.platform.InputCommand>
     system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>,
 ) needs { std.sys.Fs, std.sys.Random, ui.WindowHost, idi.platform.Desktop } {
+    let next_note: u64 = 0
+    let size = FIRST_SIZE
+    let leaving = false
+    while !leaving {
+        leaving = if s.visible {
+            shown(mut s, store, input, system, updates, mut next_note, mut size)
+        } else {
+            hidden(mut s, store, input, system, updates, mut next_note)
+        }
+    }
+}
+
+/// Opens the window and runs it until it is hidden, or the app leaves (true).
+priv fn shown(
+    mut s: State, store: idi.core.Store, input: std.sync.Channel<idi.platform.InputCommand>
+    system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>
+    mut next_note: u64, mut size: ui.app.Size,
+) -> bool needs { std.sys.Fs, std.sys.Random, ui.WindowHost, idi.platform.Desktop } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
+    r.set_idle_wait_ms(WAIT_MS)
     let dark = idi.platform.Desktop.prefers_dark()
-    let next_note: u64 = 0
     let leaving = false
-    while next_turn(mut r, mut s, dark) && !leaving {
+    let placed = false
+    while !leaving && s.visible {
+        if !next_turn(mut r, mut s, dark, size, placed) { return true }
+        // The first turn made the window without showing it.
+        if !placed { idi.platform.Desktop.restore_window(); placed = true; r.wake_now() }
         let news = advance(mut s)
         while updates.try_recv() is .Ok(u) { s.apply(move u); news = true }
-        if s.clock >= next_note {
-            next_note = s.clock + NOTE_INTERVAL_MS
-            if idi.platform.show_requested(store) { s.visible = true; news = true }
-        }
-        for e in s.take_effects() {
-            news = true
-            match e {
-                .Input { command } => { let _ = input.try_send(command.clone()) }
-                .System { command } => { let _ = system.try_send(command) }
-                .SaveRules => if (try store.save_mappings(s.rules)) is .Err(e) { unsaved(mut s, "the mappings", "$e") }
-                .SaveSettings => if (try store.save_settings(s.settings)) is .Err(e) { unsaved(mut s, "the settings", "$e") }
-                .SaveVolumes => if (try store.save_volumes(s.volumes)) is .Err(e) { unsaved(mut s, "the volumes", "$e") }
-                .SetAutostart { on } => if !idi.platform.Desktop.set_autostart(on) {
-                    s.autostart = idi.platform.Desktop.autostart()
-                    s.toast("Could not change starting at sign-in.", .Error)
-                }
-                .OpenUrl { url } => if !idi.platform.Desktop.open_url(url) { s.toast("Could not open $url", .Error) }
-                .Copy { text } => copy(mut r, text)
-                .Exit => leaving = true
-            }
-        }
-        r.set_idle_wait_ms(if s.visible { WAIT_MS } else { HIDDEN_WAIT_MS })
+        let copied: Option<str> = .None
+        if carry_out(mut s, store, input, system, mut next_note, mut copied, mut leaving) { news = true }
+        if copied is .Some(text) { copy(mut r, text) }
         if news { r.invalidate_all() }
     }
+    if r.window(.Main) is .Some(w) { size = ui.app.Size { w: w.w, h: w.h } }
+    idi.platform.Desktop.keep_window()
+    leaving
+}
+
+/// Waits without a window until it is wanted, or the app leaves (true).
+priv fn hidden(
+    mut s: State, store: idi.core.Store, input: std.sync.Channel<idi.platform.InputCommand>
+    system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>
+    mut next_note: u64,
+) -> bool needs { std.sys.Fs, idi.platform.Desktop } {
+    let _ = std.mem.trim_heap()
+    let leaving = false
+    while !leaving && !s.visible {
+        if updates.recv_timeout(HIDDEN_WAIT_MS * 1_000_000) is .Ok(first) { s.apply(move first) }
+        while updates.try_recv() is .Ok(u) { s.apply(move u) }
+        let _ = advance(mut s)
+        let copied: Option<str> = .None
+        let _ = carry_out(mut s, store, input, system, mut next_note, mut copied, mut leaving)
+    }
+    leaving
+}
+
+/// Looks for another copy's note and does what the state asks for. True when something happened.
+priv fn carry_out(
+    mut s: State, store: idi.core.Store, input: std.sync.Channel<idi.platform.InputCommand>
+    system: std.sync.Channel<idi.platform.SystemCommand>
+    mut next_note: u64, mut copied: Option<str>, mut leaving: bool,
+) -> bool needs { std.sys.Fs, idi.platform.Desktop } {
+    let news = false
+    if s.clock >= next_note {
+        next_note = s.clock + NOTE_INTERVAL_MS
+        if idi.platform.show_requested(store) { s.visible = true; news = true }
+    }
+    for e in s.take_effects() {
+        news = true
+        match e {
+            .Input { command } => { let _ = input.try_send(command.clone()) }
+            .System { command } => { let _ = system.try_send(command) }
+            .SaveRules => if (try store.save_mappings(s.rules)) is .Err(e) { unsaved(mut s, "the mappings", "$e") }
+            .SaveSettings => if (try store.save_settings(s.settings)) is .Err(e) { unsaved(mut s, "the settings", "$e") }
+            .SaveVolumes => if (try store.save_volumes(s.volumes)) is .Err(e) { unsaved(mut s, "the volumes", "$e") }
+            .SetAutostart { on } => if !idi.platform.Desktop.set_autostart(on) {
+                s.autostart = idi.platform.Desktop.autostart()
+                s.toast("Could not change starting at sign-in.", .Error)
+            }
+            .OpenUrl { url } => if !idi.platform.Desktop.open_url(url) { s.toast("Could not open $url", .Error) }
+            .Copy { text } => copied = .Some(text.clone())
+            .Exit => leaving = true
+        }
+    }
+    news
 }
 
 priv fn unsaved(mut s: State, what: str, why: str) { s.toast("Could not save $what: $why", .Error) }

@@ -97,6 +97,23 @@ int main(void) {
         check(n >= 0, "bluetooth list");
         printf("%.*s", n > 0 ? (int)n : 0, text);
     }
+    HWND first = CreateWindowW(L"STATIC", L"", WS_OVERLAPPEDWINDOW, 40, 50, 400, 300, NULL, NULL, NULL, NULL);
+    RECT old_place, new_place;
+    GetWindowRect(first, &old_place);
+    idi_window_keep();
+    DestroyWindow(first);
+    HWND second = CreateWindowW(L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 200, 200, NULL, NULL, NULL, NULL);
+    idi_window_restore();
+    GetWindowRect(second, &new_place);
+    check(EqualRect(&old_place, &new_place) && !IsWindowVisible(second), "a new window gets the old one's place, hidden");
+    ShowWindow(second, SW_MAXIMIZE);
+    idi_window_keep();
+    ShowWindow(second, SW_HIDE);
+    ShowWindow(second, SW_RESTORE);
+    idi_window_restore();
+    check(IsZoomed(second) && IsWindowVisible(second), "a maximized one is maximized again");
+    DestroyWindow(second);
+
     n = idi_audio(text, sizeof text);
     printf("audio list %d\n%.*s", (int)n, n > 0 ? (int)n : 0, text);
 

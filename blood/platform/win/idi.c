@@ -1110,3 +1110,38 @@ int32_t idi_prefers_dark(void) {
     if (RegGetValueW(HKEY_CURRENT_USER, key, L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) != ERROR_SUCCESS) return 1;
     return light == 0;
 }
+
+// ---------------------------------------------------------------------------------------------- the window's place
+
+static WINDOWPLACEMENT place;
+static BOOL placed;
+
+static BOOL CALLBACK match_window(HWND window, LPARAM found) {
+    if (!(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME) || GetWindow(window, GW_OWNER)) return TRUE;
+    *(HWND *)found = window;
+    return FALSE;
+}
+
+// The calling thread's own resizable window.
+static HWND app_window(void) {
+    HWND found = NULL;
+    EnumThreadWindows(GetCurrentThreadId(), match_window, (LPARAM)&found);
+    return found;
+}
+
+void idi_window_keep(void) {
+    HWND window = app_window();
+    place.length = sizeof place;
+    placed = window && GetWindowPlacement(window, &place);
+}
+
+// A maximized window is shown at once, because Windows can't maximize a hidden one. Others stay hidden.
+void idi_window_restore(void) {
+    HWND window = app_window();
+    if (!window || !placed) return;
+    BOOL maximized = place.showCmd == SW_SHOWMAXIMIZED || (place.showCmd == SW_SHOWMINIMIZED && place.flags & WPF_RESTORETOMAXIMIZED);
+    WINDOWPLACEMENT next = place;
+    next.flags = 0;
+    next.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_HIDE;
+    SetWindowPlacement(window, &next);
+}

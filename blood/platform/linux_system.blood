@@ -163,4 +163,7 @@ pub layer Desktop.Freedesktop: Desktop needs { std.sys.Process, std.sys.Fs, std.
             .None => true
         }
     }
+    // The window manager places windows.
+    fn keep_window() {}
+    fn restore_window() {}
 }

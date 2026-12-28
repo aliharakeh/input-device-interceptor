@@ -86,4 +86,6 @@ pub layer Desktop.Windows: Desktop needs { WinShim, std.sys.Process } {
     }
     fn open_url(url: str) -> bool { WinShim.open_url(std.bytes.of_str(url)) != 0 }
     fn prefers_dark() -> bool { WinShim.prefers_dark() != 0 }
+    fn keep_window() { WinShim.window_keep() }
+    fn restore_window() { WinShim.window_restore() }
 }

@@ -155,6 +155,10 @@ pub shareable extern service WinShim {
     fn program_files(mut out: [u8]) -> i32 = "idi_program_files";
     @target(os: "windows")
     fn prefers_dark() -> i32 = "idi_prefers_dark";
+    @target(os: "windows")
+    fn window_keep() = "idi_window_keep";
+    @target(os: "windows")
+    fn window_restore() = "idi_window_restore";
 }
 
 /// The `Record` head in `win/idi.c`.

@@ -212,6 +212,12 @@ jobs:
           $app.Kill()
           if ($colors.Count -lt 50) { throw 'The window is empty.' }
 
+      - name: Hide the app to the tray and back
+        run: |
+          tools/Test-BloodTray.ps1
+          $env:BLOOD_UI_CLEARTYPE = '0'; tools/Test-BloodTray.ps1 -Rounds 1
+          $env:BLOOD_UI_CLEARTYPE = '1'; tools/Test-BloodTray.ps1 -Rounds 1
+
       - name: Check that the program needs nothing installed
         run: |
           $needs = dumpbin /nologo /dependents blood/target/windows/InputDeviceInterceptor.exe |
