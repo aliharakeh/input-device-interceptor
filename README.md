@@ -77,8 +77,9 @@ Bluetooth devices with an audio output have a **Sound** tab, which shows their o
 
 ## Get the app
 
-**Ready-made programs** are in the runs of the ["Builds" workflow](.github/workflows/blood.yml), under Artifacts (sign in
-to GitHub to download them):
+**Ready-made programs** are in the [releases](https://github.com/aliharakeh/input-device-interceptor/releases). Newer,
+unreleased ones are in the runs of the ["Builds" workflow](.github/workflows/blood.yml), under Artifacts (sign in to GitHub
+to download them).
 
 - Windows: unzip and start `InputDeviceInterceptor.exe`. Keep `vcruntime140.dll` beside it. If an older version is
   running, choose **Quit** in it first. Windows may warn, because the program isn't signed.
@@ -174,3 +175,7 @@ Run `./tools/Test-App.ps1` after a build on Windows for a smoke check of startin
 the memory used (it needs a desktop and uses a temporary settings folder). The app icon is `blood/app/assets/App.ico`;
 regenerate it with `./tools/Generate-Icon.ps1`. The pictures in `docs/ui-screens/` show the design, taken from the
 earlier Rust version.
+
+To release a version, set it in `blood/app/package.blood` and in `VERSION` in `blood/app/view_sections.blood`, commit, and
+push a tag: `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions tests and builds that commit and creates the
+release; versions before 1.0 are marked as pre-releases.
