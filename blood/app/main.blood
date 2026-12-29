@@ -40,7 +40,7 @@ const TITLE: str = "Input Device Interceptor"
 const WAIT_MS: u64 = 40
 const HIDDEN_WAIT_MS: u64 = 250
 const NOTE_INTERVAL_MS: u64 = 500
-const FIRST_SIZE: ui.app.Size = ui.app.Size { w: 1180.0, h: 780.0 }
+const FIRST_SIZE: ui.Size = ui.Size { w: 1180.0, h: 780.0 }
 
 priv fn clock_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
 
@@ -127,11 +127,11 @@ priv fn claim() -> Claim needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
 priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, dark: bool, size: ui.app.Size, placed: bool) {
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>, dark: bool, size: ui.Size, placed: bool) {
     sh.window_with(.Main, TITLE, ui.app.WindowSpec {
         kind: .Standard {
             initial_size: size
-            min: .Some(ui.app.Size { w: 900.0, h: 600.0 })
+            min: .Some(ui.Size { w: 900.0, h: 600.0 })
             close: .Ask
             visible: s.visible && placed
         }
@@ -163,7 +163,7 @@ priv fn run_demo(o: Options) -> u8 needs { std.sys.Random, ui.WindowHost } {
 }
 
 priv fn next_turn(
-    mut r: ui.app.Runner<Win, Msg>, mut s: State, dark: bool, size: ui.app.Size, placed: bool,
+    mut r: ui.app.Runner<Win, Msg>, mut s: State, dark: bool, size: ui.Size, placed: bool,
 ) -> bool needs { ui.WindowHost, std.sys.Random } {
     r.next(
         mut s
@@ -320,7 +320,7 @@ priv fn window_loop(
 priv fn shown(
     mut s: State, store: idi.core.Store, input: std.sync.Channel<idi.platform.InputCommand>
     system: std.sync.Channel<idi.platform.SystemCommand>, updates: std.sync.Channel<idi.platform.Update>
-    mut next_note: u64, mut size: ui.app.Size,
+    mut next_note: u64, mut size: ui.Size,
 ) -> bool needs { std.sys.Fs, std.sys.Random, ui.WindowHost, idi.platform.Desktop } {
     // The renderer reads this only when a window opens.
     let clear_type = s.settings.clear_type
@@ -342,7 +342,7 @@ priv fn shown(
         if copied is .Some(text) { copy(mut r, text) }
         if news { r.invalidate_all() }
     }
-    if r.window(.Main) is .Some(w) { size = ui.app.Size { w: w.w, h: w.h } }
+    if r.window(.Main) is .Some(w) { size = ui.Size { w: w.w, h: w.h } }
     idi.platform.Desktop.keep_window()
     leaving
 }
