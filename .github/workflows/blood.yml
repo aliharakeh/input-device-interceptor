@@ -34,9 +34,9 @@ concurrency:
 
 env:
   # Keep in step with blood/workspace.blood. The checksums are those of the release's SHA256SUMS.txt.
-  BLOOD_VERSION: "0.0.26"
-  BLOOD_LINUX_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
-  BLOOD_WINDOWS_SHA256: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
+  BLOOD_VERSION: "0.0.27"
+  BLOOD_LINUX_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
+  BLOOD_WINDOWS_SHA256: 38552892462cdf22eb3e1cf50a91ad9946105e298c2b87b2864ae0acc6eb0051
   WGPU_VERSION: "29.0.1.1"
   WGPU_SHA256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
   # Blood's default needs AVX2, and the builds should also start on older processors.
@@ -261,7 +261,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: input-device-interceptor-*
           path: built

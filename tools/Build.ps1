@@ -9,7 +9,7 @@
     If the app is running from publish/, nothing is built or copied: choose Quit in the app or its tray menu first (it
     is never killed, because Quit is what restores touch input).
 
-    Needs Blood 0.0.26, LLVM (clang and lld-link) and the Visual Studio C++ Build Tools with a Windows SDK.
+    Needs Blood 0.0.27, LLVM (clang and lld-link) and the Visual Studio C++ Build Tools with a Windows SDK.
 #>
 $ErrorActionPreference = 'Stop'
 
