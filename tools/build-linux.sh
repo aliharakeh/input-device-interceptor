@@ -2,7 +2,7 @@
 # Builds the app for Linux into blood/target/linux/: the program and libwgpu_native.so, which
 # must stay beside each other. Copy that folder to install it.
 #
-# Needs Blood 0.0.28, Clang 19 or newer, wgpu-native v29, and the development packages for Wayland, XCB, xkbcommon,
+# Needs Blood 0.0.30, Clang 19 or newer, wgpu-native v29, and the development packages for Wayland, XCB, xkbcommon,
 # FreeType, HarfBuzz and Fontconfig (see README.md).
 # wgpu-native's include/ and lib/ must be in /usr/local: Blood refuses headers outside the system folders. Set CC to use
 # another Clang than the newest clang-NN.

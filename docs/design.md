@@ -21,7 +21,7 @@ blood/
   Decisions stay in Blood.
 - The saved JSON files keep the format of the earlier apps. A file that can't be read loads as defaults, the window says
   so, and the next save replaces it.
-- Blood is pinned to 0.0.28. It is before 1.0, breaks compatibility between releases, and its Windows support is
+- Blood is pinned to 0.0.30. It is before 1.0, breaks compatibility between releases, and its Windows support is
   experimental, so upgrade it on purpose and in a commit of its own.
 
 ## How each system does it

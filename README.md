@@ -95,7 +95,7 @@ Add `--demo` to look around with made-up devices, without touching real ones.
 
 ### Build it on Windows
 
-Install Blood 0.0.28, LLVM and the Visual Studio C++ Build Tools with a Windows SDK. Then, from the repository root:
+Install Blood 0.0.30, LLVM and the Visual Studio C++ Build Tools with a Windows SDK. Then, from the repository root:
 
 ```powershell
 ./tools/Build.ps1
@@ -110,7 +110,7 @@ run it on older ones, as the ready-made programs do.
 
 ### Build it on Linux
 
-On Debian or Ubuntu, install Blood 0.0.28, download `wgpu-linux-x86_64-release.zip` of
+On Debian or Ubuntu, install Blood 0.0.30, download `wgpu-linux-x86_64-release.zip` of
 [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases), and run:
 
 ```sh

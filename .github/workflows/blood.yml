@@ -34,9 +34,9 @@ concurrency:
 
 env:
   # Keep in step with blood/workspace.blood. The checksums are those of the release's SHA256SUMS.txt.
-  BLOOD_VERSION: "0.0.28"
-  BLOOD_LINUX_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
-  BLOOD_WINDOWS_SHA256: 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+  BLOOD_VERSION: "0.0.30"
+  BLOOD_LINUX_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+  BLOOD_WINDOWS_SHA256: cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec
   WGPU_VERSION: "29.0.1.1"
   WGPU_SHA256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
   # Blood's default needs AVX2, and the builds should also start on older processors.
