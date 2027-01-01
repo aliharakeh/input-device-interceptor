@@ -175,7 +175,7 @@ Run `./tools/Test-App.ps1` after a build on Windows for a smoke check of startin
 the memory used (it needs a desktop and uses a temporary settings folder). The app icon is `blood/app/assets/App.ico`;
 regenerate it with `./tools/Generate-Icon.ps1`.
 
-To release a version, set it in `blood/app/package.blood` and in `VERSION` in `blood/app/view_sections.blood`, commit,
-and push a tag: `git tag v0.2.0 && git push origin v0.2.0`, or publish a release with a new tag on GitHub. GitHub
-Actions tests and builds that commit and creates the release, or adds the programs to yours. Versions before 1.0 are
-marked as pre-releases.
+To release a version, set it in `blood/app/package.blood` and in `VERSION` in `blood/app/view_sections.blood`, and push
+that to `blood-rewrite`. When GitHub Actions has tested and built the commit, it makes the tag (such as `v0.2.0`) and the
+release with the programs; a version that has a tag already isn't released again. Pushing a version tag yourself, or
+publishing a release with a new tag on GitHub, also works. Versions before 1.0 are marked as pre-releases.

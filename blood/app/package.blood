@@ -1,7 +1,7 @@
 /// `idi.app`: the window, tray and wiring of Input Device Interceptor.
 Package {
     name: "idi.app"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "idi.app.main"
     caps: [.Env, .Fs, .Random, .Clock, .Process, .Stdio, .Scheduler]
     windows: Windows {

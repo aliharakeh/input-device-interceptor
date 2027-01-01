@@ -24,7 +24,8 @@ Windows code on Linux, make sure `blood build idi.app.main --emit-ir --target x8
 succeeds.
 
 `.github/workflows/blood.yml` builds, tests and starts the app on both systems for each push that touches it. A new Blood
-version goes into `blood/workspace.blood` and, with its checksums, into that workflow.
+version goes into `blood/workspace.blood` and, with its checksums, into that workflow. A push to `blood-rewrite` with an app
+version that has no tag yet is also released; the README says where to set the version.
 
 ## Always use the same app location
 

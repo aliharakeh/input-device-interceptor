@@ -1,7 +1,8 @@
 name: Builds
 
 # Checks, tests and builds the app for Linux and Windows, starts it on each, and keeps the results as artifacts of the
-# run. Pushing a version tag such as v0.2.0 also puts them in a new GitHub release.
+# run. A push to blood-rewrite that gives the app a version without a tag also makes that tag and a GitHub release with the
+# programs, once everything has passed. So does pushing a version tag such as v0.2.0.
 
 on:
   push:
@@ -30,7 +31,8 @@ permissions:
 
 concurrency:
   group: builds-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A run that may be making a release is left to finish.
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.ref_name != 'blood-rewrite' }}
 
 env:
   # Keep in step with blood/workspace.blood. The checksums are those of the release's SHA256SUMS.txt.
@@ -50,18 +52,32 @@ jobs:
     # The build needs a C library at least as new as this system's (glibc 2.39).
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check that the tag is the app's version
-        if: github.ref_type == 'tag'
+      - name: Check the app's version and whether to release it
+        id: version
         run: |
-          grep -qxF "    version: \"${GITHUB_REF_NAME#v}\"" blood/app/package.blood ||
-            { echo "::error::blood/app/package.blood has another version than $GITHUB_REF_NAME."; exit 1; }
-          grep -qxF "pub const VERSION: str = \"${GITHUB_REF_NAME#v}\"" blood/app/view_sections.blood ||
-            { echo "::error::VERSION in blood/app/view_sections.blood is another than $GITHUB_REF_NAME."; exit 1; }
+          version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' blood/app/package.blood)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+            { echo "::error::No valid version in blood/app/package.blood."; exit 1; }
+          grep -qxF "pub const VERSION: str = \"$version\"" blood/app/view_sections.blood ||
+            { echo "::error::VERSION in blood/app/view_sections.blood is another than $version."; exit 1; }
+          release=
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$GITHUB_REF_NAME" = "v$version" ] ||
+              { echo "::error::blood/app/package.blood has another version than $GITHUB_REF_NAME."; exit 1; }
+            release=v$version
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/blood-rewrite ]; then
+            tag=$(git ls-remote origin "refs/tags/v$version")
+            [ -n "$tag" ] || release=v$version
+          fi
+          echo "Version $version, release: ${release:-none}"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
 
       - name: Install Clang, libraries and a software Vulkan driver
         timeout-minutes: 8
@@ -254,8 +270,8 @@ jobs:
 
   release:
     name: Release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [linux, windows]
+    if: needs.linux.outputs.release != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -282,21 +298,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.linux.outputs.release }}
         run: |
           cat > notes.md <<EOF
           **Windows** (10 version 2004 or later): unzip \`input-device-interceptor-windows-x86_64.zip\` and start \`InputDeviceInterceptor.exe\`. Keep \`vcruntime140.dll\` beside it. Quit an older version first. Windows may warn, because the program isn't signed.
 
-          **Linux** (as new as Ubuntu 24.04, with a Vulkan driver): unpack \`input-device-interceptor-linux-x86_64.tar.gz\` and start \`input-device-interceptor\`. The [README](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#access-to-input-devices-on-linux) says how to allow it to read input devices.
+          **Linux** (as new as Ubuntu 24.04, with a Vulkan driver): unpack \`input-device-interceptor-linux-x86_64.tar.gz\` and start \`input-device-interceptor\`. The [README](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/README.md#access-to-input-devices-on-linux) says how to allow it to read input devices.
 
-          How it works and the known gaps: [design and status](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/design.md).
+          How it works and the known gaps: [design and status](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/design.md).
+
+          Built with Blood $BLOOD_VERSION.
           EOF
           # Someone who made the tag on GitHub's Releases page has made the release already.
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" --clobber release/*
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber release/*
             exit
           fi
           # Versions before 1.0 are marked as pre-releases.
           early=()
-          case "$GITHUB_REF_NAME" in v0.* | *-*) early=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Input Device Interceptor ${GITHUB_REF_NAME#v}" \
+          case "$TAG" in v0.* | *-*) early=(--prerelease) ;; esac
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Input Device Interceptor ${TAG#v}" \
             --notes-file notes.md "${early[@]}" release/*
