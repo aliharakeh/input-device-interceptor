@@ -120,7 +120,12 @@ priv fn row_cells(mut v: ui.View<Msg>, p: Palette, r: StreamRow, w: [f32; 7]) {
 }
 
 priv fn details(mut v: ui.View<Msg>, p: Palette, r: StreamRow) {
-    let st = card_style(mut v, p, 16.0, 14.0)
+    let st = v.style(arriving(
+        ui.Style {
+            bg: .Some(p.surface), border: .Some(p.weak_line), border_w: 1.0, radius: RADIUS_CARD, pad: ui.Insets.xy(16.0, 14.0)
+        }
+        10.0,
+    ))
     v.col("details", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fill, gap: 10.0, style: st }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
             word(mut v, "text", "Details", title_font(), p.text)
@@ -195,10 +200,13 @@ priv fn no_rules(s: State, mut v: ui.View<Msg>, p: Palette) {
 priv fn rule_card(s: State, mut v: ui.View<Msg>, p: Palette, r: idi.core.MappingRule, width: f32) {
     let id = r.id
     let focused = s.focus_rule == .Some(id)
-    let st = v.style(ui.Style {
-        bg: .Some(p.surface), border: .Some(if focused { p.wash(p.accent, 0.6) } else { p.weak_line }), border_w: 1.0
-        radius: RADIUS_CARD, pad: ui.Insets { left: 14.0, right: 14.0, top: 10.0, bottom: 12.0 }
-    })
+    let st = v.style(arriving(
+        ui.Style {
+            bg: .Some(p.surface), border: .Some(if focused { p.wash(p.accent, 0.6) } else { p.weak_line }), border_w: 1.0
+            radius: RADIUS_CARD, pad: ui.Insets { left: 14.0, right: 14.0, top: 10.0, bottom: 12.0 }
+        }
+        10.0,
+    ))
     v.col("rule-$id", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st }) { mut v =>
         v.row("sentence", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             switch(mut v, p, "enabled", "Enable mapping for ${r.trigger_label()}", Toggle { on: r.enabled }, .ToggleRule { id })
@@ -385,8 +393,12 @@ pub fn sound(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
 priv fn dialog(
     mut v: ui.View<Msg>, p: Palette, key: str, width: f32, move close: Msg, body: |mut ui.View<Msg>| -> (),
 ) {
-    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, if p.dark { 0.55 } else { 0.32 })) })
-    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+    // The shade is beside the panel, not around it, so that it only fades while the panel also slides.
+    let black = ui.Color.from_rgb(0x000000, if p.dark { 0.55 } else { 0.32 })
+    let shade = v.style(passing(ui.Style { overlay: true, blocks_input: false, bg: .Some(black) }, 0.0))
+    v.rect("$key-shade", ui.Box { w: .Fill, h: .Fill, style: shade })
+    let layer = v.style(passing(ui.Style { overlay: true }, 14.0))
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: clear })
         v.on_click(close.clone())
@@ -453,7 +465,7 @@ priv fn settings_body(s: State, mut v: ui.View<Msg>, p: Palette) {
         })
     }
     setting(
-        mut v, p, "motion", "Reduce motion", "Static poses instead of springs and pulses.", Toggle { on: c.reduce_motion }
+        mut v, p, "motion", "Reduce motion", "Things fade in place instead of sliding.", Toggle { on: c.reduce_motion }
         .ToggleReduceMotion,
     )
     if windows {

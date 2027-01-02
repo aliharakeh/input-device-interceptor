@@ -57,6 +57,16 @@ pub fn Palette.of(dark: bool) -> Palette {
 
 pub fn Palette.kit(p: Palette) -> ui.tokens.Theme { if p.dark { .Dark } else { .Light } }
 
+/// Lets something fade in and slide `dy` points into its place when it appears: down from above when negative. It costs
+/// nothing at rest, and `draw` doesn't run again for it. Only the outermost new node moves, with all that is in it.
+pub fn arriving(s: ui.Style, dy: f32) -> ui.Style {
+    ui.Style { fade_enter: true, enter_dy: dy, transition: .Curve(motion.SNAP.enter), ..s }
+}
+
+/// Like `arriving`, and fades out when it goes. Only for what floats over the rest (dialogs, menus, toasts): elsewhere it
+/// would fade over what takes its place. Blood also keeps a copy of all that is in it while it shows.
+pub fn passing(s: ui.Style, dy: f32) -> ui.Style { ui.Style { fade_exit: true, ..arriving(s, dy) } }
+
 pub fn caption_font() -> ui.Font { ui.Font.sized(12.0, ui.FACE_REGULAR) }
 pub fn body_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
 pub fn strong_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_MEDIUM) }

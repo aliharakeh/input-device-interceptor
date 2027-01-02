@@ -62,6 +62,16 @@ Measured by `tools/Test-App.ps1` on Windows Server 2025 with software graphics, 
 ClearType is off by default because Blood keeps three copies of a large glyph texture for it. Switching it reopens the
 window, because the renderer frees them only then.
 
+## Animation
+
+Blood's `ui` moves things by itself: a style says that a node fades in, slides into place or blends to new colors, and
+frames are drawn only until it rests, without running `draw` again. `arriving` and `passing` in `app/theme.blood` are the two styles for it.
+
+- Sections, cards and rows only arrive. Fading out is for what floats over the rest (dialogs, menus, toasts), because Blood
+  keeps a copy of such a node's content while it shows.
+- The rows of the stream don't move: they come too often.
+- Only the outermost new node moves, so what should arrive needs a parent that was there before.
+
 ## What is tested
 
 - The unit tests cover the core, both engines, the touch worker, all parsers and the window's state, on both systems.

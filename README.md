@@ -148,7 +148,7 @@ Open **Settings** at the bottom of the sidebar:
 - **Close to tray** is on by default: closing the window keeps the app and its mappings running. Click the tray icon,
   or right-click it and choose **Open**, to return. With it off, closing the window quits.
 - **Start minimized** opens the app hidden in the tray every time, not only when you sign in.
-- **Theme** follows the system or is always light or dark. **Reduce motion** turns animations off.
+- **Theme** follows the system or is always light or dark. **Reduce motion** leaves only short fades.
 - **Sharper text (ClearType)**, only on Windows, is off by default because it takes about 50 MB more
   memory while the window is open. The window reopens in place when you switch it.
 - **Quit**, here or in the tray menu, exits completely and stops mappings. Touch is restored on exit; each device's
