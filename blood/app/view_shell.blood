@@ -26,11 +26,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>, system_dark: bool) {
                 signal_card(s, mut v, p, width)
                 if !(s.selection is .Nothing) {
                     tabs(s, mut v, p)
-                    match s.section {
-                        .Stream => stream(s, mut v, p, width)
-                        .Mappings => mappings(s, mut v, p, width)
-                        .Touch => touch(s, mut v, p)
-                        .Sound => sound(s, mut v, p, width)
+                    // Named after what it shows, so that another section or device arrives anew.
+                    let fresh = v.style(arriving(ui.Style {}, 10.0))
+                    v.col("${s.section} ${s.selection}", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: fresh }) { mut v =>
+                        match s.section {
+                            .Stream => stream(s, mut v, p, width)
+                            .Mappings => mappings(s, mut v, p, width)
+                            .Touch => touch(s, mut v, p)
+                            .Sound => sound(s, mut v, p, width)
+                        }
                     }
                 }
             }
@@ -175,7 +179,9 @@ priv fn side_row(s: State, mut v: ui.View<Msg>, p: Palette, r: SideRow, trailing
     let selected = s.selection == r.what
     let tall = !r.subtitle.is_empty()
     let height: f32 = if tall { 46.0 } else { 30.0 }
-    v.row(r.key, ui.Box { w: .Fill, h: .Fixed { pt: height }, align: .Center }) { mut v =>
+    // No `arriving`: with its transition the rows would also slide when others come and go, past the titles.
+    let fresh = v.style(ui.Style { fade_enter: true, enter_dy: -6.0 })
+    v.row(r.key, ui.Box { w: .Fill, h: .Fixed { pt: height }, align: .Center, style: fresh }) { mut v =>
         let look = Look {
             w: .Fill, h: height, center: false, pad: 8.0, hover: p.hover
             bg: if selected { p.wash(p.text, 0.10) } else { ui.Color.clear() }
@@ -270,10 +276,13 @@ priv fn problems(s: State, mut v: ui.View<Msg>, p: Palette) {
 
 /// A colored box with a title and a text.
 pub fn notice(mut v: ui.View<Msg>, p: Palette, key: str, color: ui.Color, title: str, text: str) {
-    let st = v.style(ui.Style {
-        bg: .Some(p.wash(color, 0.10)), border: .Some(p.wash(color, 0.4)), border_w: 1.0, radius: RADIUS_CARD
-        pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
-    })
+    let st = v.style(arriving(
+        ui.Style {
+            bg: .Some(p.wash(color, 0.10)), border: .Some(p.wash(color, 0.4)), border_w: 1.0, radius: RADIUS_CARD
+            pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
+        }
+        -6.0,
+    ))
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st }) { mut v =>
         if !title.is_empty() { say(mut v, "title", title, strong_font(), color) }
         say(mut v, "text", text, body_font(), p.text)
@@ -284,11 +293,12 @@ pub fn notice(mut v: ui.View<Msg>, p: Palette, key: str, color: ui.Color, title:
 
 priv fn signal_card(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
     let st = card_style(mut v, p, 20.0, 18.0)
+    let fresh = v.style(arriving(ui.Style {}, 0.0))
     v.row("signal", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: if s.last.is_some() { .Start } else { .Center }, style: st }) { mut v =>
         match s.last {
             .Some(sig) => {
                 tile(mut v, p, tile_glyph(sig.event.name), p.accent)
-                v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => signal_facts(s, mut v, p, sig, width - 150.0) }
+                v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: fresh }) { mut v => signal_facts(s, mut v, p, sig, width - 150.0) }
             }
             .None => {
                 let (title, hint) = if s.selection is .Nothing {
@@ -297,7 +307,7 @@ priv fn signal_card(s: State, mut v: ui.View<Msg>, p: Palette, width: f32) {
                     ("Waiting for input…", "Press a button, scroll or swipe on the device. The last input shows up here.")
                 }
                 tile(mut v, p, if s.selection is .Nothing { "?" } else { "…" }, p.faint)
-                v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: fresh }) { mut v =>
                     say(mut v, "title", title, title_font(), p.text)
                     say(mut v, "hint", hint, body_font(), p.muted)
                 }
@@ -380,18 +390,21 @@ priv fn tabs(s: State, mut v: ui.View<Msg>, p: Palette) {
 }
 
 priv fn toasts(s: State, mut v: ui.View<Msg>, p: Palette) {
-    if s.toasts.is_empty() { return }
+    // The layer is there without toasts too, so that the first one is new in it and slides in.
     let over = v.style(ui.Style {
         overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, right: 20.0, top: 0.0, bottom: 20.0 }
     })
     v.col("toasts", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, style: over }) { mut v =>
         for t in s.toasts {
             let edge = match t.kind { .Info => p.line, .Warning => p.wash(p.runs, 0.6), .Error => p.wash(p.blocked, 0.6) }
-            let st = v.style(ui.Style {
-                bg: .Some(p.raised), border: .Some(edge), border_w: 1.0, radius: 10.0
-                shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.3
-                pad: ui.Insets { left: 14.0, right: 8.0, top: 8.0, bottom: 8.0 }
-            })
+            let st = v.style(passing(
+                ui.Style {
+                    bg: .Some(p.raised), border: .Some(edge), border_w: 1.0, radius: 10.0
+                    shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.3
+                    pad: ui.Insets { left: 14.0, right: 8.0, top: 8.0, bottom: 8.0 }
+                }
+                16.0,
+            ))
             v.row("toast${t.id}", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 8.0, align: .Center, style: st }) { mut v =>
                 v.describe_live_polite()
                 say(mut v, "text", t.text, body_font(), p.text)
