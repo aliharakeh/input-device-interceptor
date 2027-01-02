@@ -495,4 +495,4 @@ priv fn settings_body(s: State, mut v: ui.View<Msg>, p: Palette) {
     }
 }
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.2.0"
